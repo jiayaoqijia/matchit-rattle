@@ -1,0 +1,249 @@
+// Copyright 2026 The matchit-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The tree that `at` searches. A route is a list of tokens, and the tree has one edge for each token that the routes
+//! share up to there. A level of the tree is a list: edges for static bytes first, then for parameters, the longest
+//! suffix first, then for a catch-all, and wherever it falls the end of a route. Each function is one definition of
+//! `specs/Lib.antt`; `proofs/Tree.antt` proves that `search` gives the route that `specs.winner` picks.
+
+use crate::matching::{fits, same, seg_len};
+use crate::parse::Part;
+
+/// A token of a route: a static byte, a parameter with its suffix, or a catch-all
+#[derive(Drop)]
+pub enum Tok {
+    One(u8),
+    Seg(Vec<u8>),
+    Rest,
+}
+
+/// A level of the tree: no more alternatives, the end of a route with its place in the list of routes, or an edge with
+/// its token, the level below it, and the other alternatives
+#[derive(Drop)]
+pub enum Level {
+    Empty,
+    End(usize, Box<Level>),
+    Edge(Tok, Box<Level>, Box<Level>),
+}
+
+/// The bytes as tokens, after those of `out`
+fn bytes_into(mut out: Vec<Tok>, s: &[u8]) -> Vec<Tok>
+    ensures { result ≡ out ++ specs.bytes s.now }
+{
+    match s.split_first() {
+        None => out,
+        Some((b, bs)) => {
+            out.push(Tok::One(*b));
+            bytes_into(out, bs)
+        }
+    }
+}
+
+/// The route's tokens, after those of `out`
+fn toks_into(out: Vec<Tok>, parts: &[Part]) -> Vec<Tok>
+    ensures { result ≡ out ++ specs.toks parts.now }
+{
+    match parts.split_first() {
+        None => out,
+        Some((p, ps)) => {
+            match p {
+                Part::Static(s) => toks_into(bytes_into(out, s.as_slice()), ps),
+                Part::Param(_, suffix) => {
+                    let mut out = out;
+                    out.push(Tok::Seg(suffix.clone()));
+                    toks_into(out, ps)
+                }
+                Part::CatchAll(_) => {
+                    let mut out = out;
+                    out.push(Tok::Rest);
+                    toks_into(out, ps)
+                }
+            }
+        }
+    }
+}
+
+/// A route's tokens
+pub fn toks(parts: &[Part]) -> Vec<Tok>
+    ensures { result ≡ specs.toks parts.now }
+{
+    toks_into(Vec::new(), parts)
+}
+
+fn same_tok(x: &Tok, y: &Tok) -> bool
+    ensures { result ≡ specs.same_tok x.now y.now }
+{
+    match x {
+        Tok::One(a) => match y {
+            Tok::One(b) => *a == *b,
+            _ => false,
+        },
+        Tok::Seg(s) => match y {
+            Tok::Seg(t) => same(s.as_slice(), t.as_slice()),
+            _ => false,
+        },
+        Tok::Rest => match y {
+            Tok::Rest => true,
+            _ => false,
+        },
+    }
+}
+
+/// A new edge for `x` stands before an edge for `y`.
+fn goes_before(x: &Tok, y: &Tok) -> bool
+    ensures { result ≡ specs.goes_before x.now y.now }
+{
+    match x {
+        Tok::One(_) => match y {
+            Tok::One(_) => false,
+            _ => true,
+        },
+        Tok::Seg(s) => match y {
+            Tok::One(_) => false,
+            Tok::Seg(t) => t.len() < s.len(),
+            Tok::Rest => true,
+        },
+        Tok::Rest => false,
+    }
+}
+
+fn copy_tok(x: &Tok) -> Tok
+    ensures { result ≡ x.now }
+{
+    match x {
+        Tok::One(b) => Tok::One(*b),
+        Tok::Seg(s) => Tok::Seg(s.clone()),
+        Tok::Rest => Tok::Rest,
+    }
+}
+
+/// A level with just this route
+fn chain(t: &[Tok], i: usize) -> Level
+    ensures { result ≡ specs.chain t.now i }
+{
+    match t.split_first() {
+        None => Level::End(i, Box::new(Level::Empty)),
+        Some((x, r)) => Level::Edge(copy_tok(x), Box::new(chain(r, i)), Box::new(Level::Empty)),
+    }
+}
+
+/// The level with one more route, unless its tokens are those of a route that is there
+pub fn ins(level: Level, t: &[Tok], i: usize) -> Level
+    ensures { result ≡ specs.ins level t.now i }
+{
+    match level {
+        Level::Empty => chain(t, i),
+        Level::End(j, l) => {
+            if t.len() == 0 {
+                Level::End(j, l)
+            } else {
+                Level::End(j, Box::new(ins(*l, t, i)))
+            }
+        }
+        Level::Edge(y, c, l) => {
+            match t.split_first() {
+                None => Level::Edge(y, c, Box::new(ins(*l, t, i))),
+                Some((x, r)) => {
+                    if same_tok(&y, x) {
+                        Level::Edge(y, Box::new(ins(*c, r, i)), l)
+                    } else if goes_before(x, &y) {
+                        Level::Edge(copy_tok(x), Box::new(chain(r, i)), Box::new(Level::Edge(y, c, l)))
+                    } else {
+                        Level::Edge(y, c, Box::new(ins(*l, t, i)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The level of these routes, after those of `level`; the first of them is at `k`.
+pub fn grow(level: Level, routes: &[Vec<Part>], k: usize) -> Level
+    requires { k + length routes.now < 2 ^ 64 }
+    ensures { result ≡ specs.grow level routes.now k }
+{
+    match routes.split_first() {
+        None => level,
+        Some((r, rs)) => {
+            let t = toks(r.as_slice());
+            grow(ins(level, t.as_slice(), k), rs, k + 1)
+        }
+    }
+}
+
+/// The route that ends at this level
+fn end_of(level: &Level) -> Option<usize>
+    ensures { result ≡ specs.end_of level.now }
+{
+    match level {
+        Level::Empty => None,
+        Level::End(i, _) => Some(*i),
+        Level::Edge(_, _, l) => end_of(&**l),
+    }
+}
+
+/// The route of the catch-all at this level
+fn catch(level: &Level) -> Option<usize>
+    ensures { result ≡ specs.catch level.now }
+{
+    match level {
+        Level::Empty => None,
+        Level::End(_, l) => catch(&**l),
+        Level::Edge(x, c, l) => match x {
+            Tok::Rest => end_of(&**c),
+            _ => catch(&**l),
+        },
+    }
+}
+
+/// The route that wins for the rest of the path: an edge for its next byte, else the parameter with the longest suffix
+/// that fits, else a catch-all
+pub fn search(level: &Level, rest: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.search level.now rest.now }
+{
+    match level {
+        Level::Empty => None,
+        Level::End(i, l) => {
+            if rest.len() == 0 {
+                Some(*i)
+            } else {
+                search(&**l, rest)
+            }
+        }
+        Level::Edge(x, c, l) => match x {
+            Tok::One(b) => match rest.split_first() {
+                None => search(&**l, rest),
+                Some((z, r)) => {
+                    if *b == *z {
+                        match search(&**c, r) {
+                            Some(i) => Some(i),
+                            None => search(&**l, rest),
+                        }
+                    } else {
+                        search(&**l, rest)
+                    }
+                }
+            },
+            Tok::Seg(s) => {
+                if fits(s.as_slice(), rest) {
+                    match search(&**c, &rest[seg_len(rest)..]) {
+                        Some(i) => Some(i),
+                        None => catch(&**l),
+                    }
+                } else {
+                    search(&**l, rest)
+                }
+            }
+            Tok::Rest => {
+                if rest.len() > 0 {
+                    match end_of(&**c) {
+                        Some(i) => Some(i),
+                        None => search(&**l, rest),
+                    }
+                } else {
+                    search(&**l, rest)
+                }
+            }
+        },
+    }
+}

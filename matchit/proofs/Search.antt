@@ -1,0 +1,470 @@
+-- Copyright 2026 The matchit-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `search` on a good level gives the key that the definition picks among the level's keys: it matches the rest, no
+-- key blocks it, and it comes before every other such key.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, not, refl, true, ℕ, ⊤, ◌&&◌,
+    ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use drop, get_elem?, get_or, take
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.matchit.types use parse-Part, Static, Param, CatchAll, trie-Tok, One, Seg, Rest, trie-Level, Empty, End, Edge
+from Rattle.matchit.specs use
+    seg, has_slash, same, starts, ends, fits, Found, cons_found, matches, bytes, toks, blocks, blocked, tless,
+    same_tok, before, Best, better, pick, winner, tm, same_toks, or_else, first_index, find, end_of, catch, search,
+    chain, goes_before, ins, grow, in_order, ok_after, has_key, good, is_some, Rep
+from Rattle.matchit.crate.proofs.Basics use
+    same-refl, same-eq, same_tok-refl, same_tok-eq, same_toks-refl, same_toks-eq, tless-irrefl, before-irrefl,
+    before-asym, tm-nil, blocks-nil, end_of-find, search-nil, catch-find, after-keys
+
+
+abbrev pub Unblocked : trie-Level → List trie-Tok → List ℕ → Type 0
+Unblocked l t rest = (o : List trie-Tok) → is_some (find l o) ≡ true → blocks o t rest ≡ false
+
+abbrev pub Cand : trie-Level → List trie-Tok → List ℕ → Type 0
+Cand l t rest = (is_some (find l t) ≡ true) × (tm t rest ≡ true) × Unblocked l t rest
+
+abbrev pub Least : trie-Level → List trie-Tok → List ℕ → Type 0
+Least l t rest = (u : List trie-Tok) → Cand l u rest → (u ≡ t) ⊎ (before t u ≡ true)
+
+abbrev pub Finds : trie-Level → List ℕ → Option ℕ → Type 0
+Finds l rest None = (u : List trie-Tok) → Cand l u rest → ⊥
+Finds l rest (Some i) = (t : List trie-Tok) × (find l t ≡ Some i) × Cand l t rest × Least l t rest
+
+-- ---- Small facts
+
+pub cond-t : {A : Type 0} (b : Bool) (x y : A) → b ≡ true → cond b x y ≡ x
+cond-t true _ _ _ = refl
+cond-t false _ _ h = absurd (grind h)
+
+pub cond-f : {A : Type 0} (b : Bool) (x y : A) → b ≡ false → cond b x y ≡ y
+cond-f true _ _ h = absurd (grind h)
+cond-f false _ _ _ = refl
+
+same-sym : (a b : List ℕ) → same a b ≡ same b a
+same-sym [] [] = refl
+same-sym [] (_ ∷ _) = refl
+same-sym (_ ∷ _) [] = refl
+same-sym (x ∷ xs) (y ∷ ys) = grind (same-sym xs ys)
+
+-- Rest as the last token blocks nothing and is blocked by nothing.
+blocks-rest : (o u : List trie-Tok) (rest : List ℕ) → blocks o (Rest ∷ u) rest ≡ false
+blocks-rest [] _ _ = refl
+blocks-rest (One _ ∷ _) _ [] = refl
+blocks-rest (One _ ∷ _) _ (_ ∷ _) = refl
+blocks-rest (Seg _ ∷ _) _ _ = refl
+blocks-rest (Rest ∷ _) _ _ = refl
+
+blocks-from-rest : (o u : List trie-Tok) (rest : List ℕ) → blocks (Rest ∷ o) u rest ≡ false
+blocks-from-rest _ [] _ = refl
+blocks-from-rest _ (One _ ∷ _) _ = refl
+blocks-from-rest _ (Seg _ ∷ _) _ = refl
+blocks-from-rest _ (Rest ∷ _) _ = refl
+
+blocks-from-nil : (u : List trie-Tok) (rest : List ℕ) → blocks [] u rest ≡ false
+blocks-from-nil _ _ = refl
+
+-- A suffix that fits leaves a rest that isn't empty.
+fits-nonempty : (s rest : List ℕ) → fits s rest ≡ true → tm [] rest ≡ false
+fits-nonempty s [] h = absurd (grind h)
+fits-nonempty s (_ ∷ _) _ = grind
+
+-- Two suffixes of the same length that fit are the same.
+fits-same : (s t rest : List ℕ) → fits s rest ≡ true → fits t rest ≡ true → length s ≡ length t → s ≡ t
+fits-same s t rest hs ht len =
+    let a : same (drop (length (seg rest) - length s) (seg rest)) s ≡ true = grind hs in
+    let b : same (drop (length (seg rest) - length t) (seg rest)) t ≡ true = grind ht in
+    let ea = same-eq _ s a in
+    let eb = same-eq _ t b in
+    sym ea ∙ ap (λ n. drop (length (seg rest) - n) (seg rest)) len ∙ eb
+
+-- ---- Keys of an edge's level
+
+-- A key that doesn't start with the edge's token is a key of the edges after it.
+vis : (x : trie-Tok) (c l : trie-Level) (u : List trie-Tok) → ok_after x l ≡ true → is_some (find l u) ≡ true
+    → find (Edge x c l) u ≡ find l u
+vis x c l [] _ _ = refl
+vis x c l (y ∷ u) ok h = cond-f (same_tok x y) _ _ (after-keys x l y u ok h).1
+
+-- A key that starts with the edge's token is a key of its child.
+down : (x : trie-Tok) (c l : trie-Level) (u : List trie-Tok) → find (Edge x c l) (x ∷ u) ≡ find c u
+down x c l u = cond-t (same_tok x x) _ _ (same_tok-refl x)
+
+-- Every key of a good level that has one
+pub has_key-find : (l : trie-Level) → good l ≡ true → has_key l ≡ true → (t : List trie-Tok) × (is_some (find l t) ≡ true)
+has_key-find Empty _ h = absurd (grind h)
+has_key-find (End _ _) _ _ = ([], refl)
+has_key-find (Edge x c l) g h = go (has_key c) refl (has_key-find c (grind g)) (has_key-find l (grind g))
+  where
+    go : (k : Bool) → has_key c ≡ k
+        → (has_key c ≡ true → (t : List trie-Tok) × (is_some (find c t) ≡ true))
+        → (has_key l ≡ true → (t : List trie-Tok) × (is_some (find l t) ≡ true))
+        → (t : List trie-Tok) × (is_some (find (Edge x c l) t) ≡ true)
+    go true e in-c _ =
+      let inner = in-c e in
+      (x ∷ inner.0, subst (λ v. is_some v ≡ true) (sym (down x c l inner.0)) inner.1)
+    go false e _ in-l =
+      let inner = in-l (grind (h, e)) in
+      (inner.0, subst (λ v. is_some v ≡ true) (sym (vis x c l inner.0 (grind g) inner.1)) inner.1)
+
+-- Without the keys that start with the edge's token, the edge's level has those of the edges after it.
+unb-down : (x : trie-Tok) (c l : trie-Level) (t : List trie-Tok) (rest : List ℕ) → ok_after x l ≡ true
+    → Unblocked (Edge x c l) t rest → Unblocked l t rest
+unb-down x c l t rest ok unb o key = unb o (subst (λ v. is_some v ≡ true) (sym (vis x c l o ok key)) key)
+
+-- A key whose first token isn't the edge's is a candidate of the edges after it.
+cand-down : (x : trie-Tok) (c l : trie-Level) (y : trie-Tok) (u : List trie-Tok) (rest : List ℕ) → ok_after x l ≡ true
+    → same_tok x y ≡ false → Cand (Edge x c l) (y ∷ u) rest → Cand l (y ∷ u) rest
+cand-down x c l y u rest ok ne cand =
+    (subst (λ v. is_some v ≡ true) (cond-f (same_tok x y) _ _ ne) cand.0, cand.1, unb-down x c l (y ∷ u) rest ok cand.2)
+
+cand-down-nil : (x : trie-Tok) (c l : trie-Level) (rest : List ℕ) → ok_after x l ≡ true
+    → Cand (Edge x c l) [] rest → Cand l [] rest
+cand-down-nil x c l rest ok cand = (cand.0, cand.1, unb-down x c l [] rest ok cand.2)
+
+-- The keys that start with the edge's token are those of its child.
+unb-child : (x : trie-Tok) (c l : trie-Level) (u : List trie-Tok) (rest rest' : List ℕ)
+    → ((o u : List trie-Tok) → blocks (x ∷ o) (x ∷ u) rest ≡ blocks o u rest')
+    → Unblocked (Edge x c l) (x ∷ u) rest → Unblocked c u rest'
+unb-child x c l u rest rest' bl unb o key =
+    sym (bl o u) ∙ unb (x ∷ o) (subst (λ v. is_some v ≡ true) (sym (down x c l o)) key)
+
+cand-child : (x : trie-Tok) (c l : trie-Level) (u : List trie-Tok) (rest rest' : List ℕ)
+    → ((u : List trie-Tok) → tm (x ∷ u) rest ≡ tm u rest')
+    → ((o u : List trie-Tok) → blocks (x ∷ o) (x ∷ u) rest ≡ blocks o u rest')
+    → Cand (Edge x c l) (x ∷ u) rest → Cand c u rest'
+cand-child x c l u rest rest' m bl cand =
+    (subst (λ v. is_some v ≡ true) (down x c l u) cand.0, sym (m u) ∙ cand.1, unb-child x c l u rest rest' bl cand.2)
+
+-- ---- When the edge gives no candidate, the answer is that of the edges after it.
+
+skip : (x : trie-Tok) (c l : trie-Level) (rest : List ℕ) (r : Option ℕ)
+    → ok_after x l ≡ true
+    → ((o : List trie-Tok) (y : trie-Tok) (u : List trie-Tok) → same_tok x y ≡ false → blocks (x ∷ o) (y ∷ u) rest ≡ false)
+    → ((u : List trie-Tok) → Cand (Edge x c l) (x ∷ u) rest → ⊥)
+    → Finds l rest r → Finds (Edge x c l) rest r
+skip x c l rest r ok h2 h1 found = go r found
+  where
+    -- A key that doesn't start with x is unblocked in the edge's level if it is in the edges after it.
+    up : (t : List trie-Tok) → ((y : trie-Tok) (u : List trie-Tok) → t ≡ y ∷ u → same_tok x y ≡ false)
+        → Unblocked l t rest → Unblocked (Edge x c l) t rest
+    up t first unb [] _ = refl
+    up t first unb (z ∷ o) key = side (same_tok x z) refl
+      where
+        side : (k : Bool) → same_tok x z ≡ k → blocks (z ∷ o) t rest ≡ false
+        side true e =
+          let zx : x ≡ z = same_tok-eq x z e in
+          subst (λ w. blocks (w ∷ o) t rest ≡ false) zx (tail t refl)
+          where
+            tail : (v : List trie-Tok) → t ≡ v → blocks (x ∷ o) t rest ≡ false
+            tail [] p = subst (λ w. blocks (x ∷ o) w rest ≡ false) (sym p) (blocks-nil (x ∷ o) rest)
+            tail (y ∷ u) p = subst (λ w. blocks (x ∷ o) w rest ≡ false) (sym p) (h2 o y u (first y u p))
+        side false e = unb (z ∷ o) (subst (λ v. is_some v ≡ true) (cond-f (same_tok x z) _ _ e) key)
+    -- Each candidate of the edge's level is one of the edges after it.
+    cands : (u : List trie-Tok) → Cand (Edge x c l) u rest → Cand l u rest
+    cands [] cand = cand-down-nil x c l rest ok cand
+    cands (y ∷ u) cand = side (same_tok x y) refl
+      where
+        side : (k : Bool) → same_tok x y ≡ k → Cand l (y ∷ u) rest
+        side true e = absurd (h1 u (subst (λ w. Cand (Edge x c l) (w ∷ u) rest) (sym (same_tok-eq x y e)) cand))
+        side false e = cand-down x c l y u rest ok e cand
+    go : (r : Option ℕ) → Finds l rest r → Finds (Edge x c l) rest r
+    go None none-found = λ u cand. none-found u (cands u cand)
+    go (Some i) found =
+      let t = found.0 in
+      let first : (y : trie-Tok) (u : List trie-Tok) → t ≡ y ∷ u → same_tok x y ≡ false =
+            λ y u p. (after-keys x l y u ok (subst (λ w. is_some (find l w) ≡ true) p
+              (subst (λ v. is_some v ≡ true) (sym found.1) refl))).1 in
+      let key : is_some (find l t) ≡ true = subst (λ v. is_some v ≡ true) (sym found.1) refl in
+      let at : find (Edge x c l) t ≡ Some i = vis x c l t ok key ∙ found.1 in
+      (t, at, (subst (λ v. is_some v ≡ true) (sym at) refl, found.2.1, up t first found.2.2),
+        λ u cand. found.3 u (cands u cand))
+
+-- ---- When the edge's child gives a candidate, it is the answer.
+
+take-edge : (x : trie-Tok) (c l : trie-Level) (rest rest' : List ℕ) (i : ℕ)
+    → ok_after x l ≡ true
+    → ((u : List trie-Tok) → tm (x ∷ u) rest ≡ tm u rest')
+    → ((o u : List trie-Tok) → blocks (x ∷ o) (x ∷ u) rest ≡ blocks o u rest')
+    → ((o u : List trie-Tok) → is_some (find l o) ≡ true → blocks o (x ∷ u) rest ≡ false)
+    → ((t : List trie-Tok) (y : trie-Tok) (u : List trie-Tok) → is_some (find c t) ≡ true → same_tok x y ≡ false
+        → Cand (Edge x c l) (y ∷ u) rest → before (x ∷ t) (y ∷ u) ≡ true)
+    → tm [] rest ≡ false
+    → Finds c rest' (Some i) → Finds (Edge x c l) rest (Some i)
+take-edge x c l rest rest' i ok m bl h4 h5 h6 found =
+    let t = found.0 in
+    let key-c : is_some (find c t) ≡ true = subst (λ v. is_some v ≡ true) (sym found.1) refl in
+    let at : find (Edge x c l) (x ∷ t) ≡ Some i = down x c l t ∙ found.1 in
+    (x ∷ t, at, (subst (λ v. is_some v ≡ true) (sym at) refl, m t ∙ found.2.1, unb t found.2.2), least t key-c found.3)
+  where
+    unb : (t : List trie-Tok) → Unblocked c t rest' → Unblocked (Edge x c l) (x ∷ t) rest
+    unb t unb-c [] _ = refl
+    unb t unb-c (z ∷ o) key = side (same_tok x z) refl
+      where
+        side : (k : Bool) → same_tok x z ≡ k → blocks (z ∷ o) (x ∷ t) rest ≡ false
+        side true e =
+          subst (λ w. blocks (w ∷ o) (x ∷ t) rest ≡ false) (same_tok-eq x z e)
+            (bl o t ∙ unb-c o (subst (λ v. is_some v ≡ true) (cond-t (same_tok x z) _ _ e)
+              (subst (λ w. is_some (find (Edge x c l) (w ∷ o)) ≡ true) refl key)))
+        side false e = h4 (z ∷ o) t (subst (λ v. is_some v ≡ true) (cond-f (same_tok x z) _ _ e) key)
+    least : (t : List trie-Tok) → is_some (find c t) ≡ true → Least c t rest' → Least (Edge x c l) (x ∷ t) rest
+    least t key-c least-c [] cand = absurd (grind (cand.1, h6))
+    least t key-c least-c (y ∷ u) cand = side (same_tok x y) refl
+      where
+        side : (k : Bool) → same_tok x y ≡ k → (y ∷ u ≡ x ∷ t) ⊎ (before (x ∷ t) (y ∷ u) ≡ true)
+        side true e =
+          let yx : x ≡ y = same_tok-eq x y e in
+          let cand' : Cand (Edge x c l) (x ∷ u) rest = subst (λ w. Cand (Edge x c l) (w ∷ u) rest) (sym yx) cand in
+          let inner = least-c u (cand-child x c l u rest rest' m bl cand') in
+          subst (λ w. (w ∷ u ≡ x ∷ t) ⊎ (before (x ∷ t) (w ∷ u) ≡ true)) yx
+            (elim inner [
+              | inl same ↦ inl (ap (λ v. x ∷ v) same)
+              | inr earlier ↦ inr (grind (same_tok-refl x, earlier))
+              ])
+        side false e = inr (h5 t y u key-c e cand)
+
+-- ---- A level that ends a route
+
+skip-end : (i : ℕ) (l : trie-Level) (rest : List ℕ) (r : Option ℕ) → tm [] rest ≡ false → Finds l rest r
+    → Finds (End i l) rest r
+skip-end i l rest r nonempty found = go r found
+  where
+    up : (t : List trie-Tok) → Unblocked l t rest → Unblocked (End i l) t rest
+    up t unb [] _ = refl
+    up t unb (y ∷ o) key = unb (y ∷ o) key
+    down' : (t : List trie-Tok) → Unblocked (End i l) t rest → Unblocked l t rest
+    down' t unb [] _ = refl
+    down' t unb (y ∷ o) key = unb (y ∷ o) key
+    cands : (u : List trie-Tok) → Cand (End i l) u rest → Cand l u rest
+    cands [] cand = absurd (grind (cand.1, nonempty))
+    cands (y ∷ u) cand = (cand.0, cand.1, down' (y ∷ u) cand.2)
+    go : (r : Option ℕ) → Finds l rest r → Finds (End i l) rest r
+    go None none-found = λ u cand. none-found u (cands u cand)
+    go (Some k) found = keep found.0 refl
+      where
+        keep : (v : List trie-Tok) → found.0 ≡ v → Finds (End i l) rest (Some k)
+        keep [] p = absurd (grind (subst (λ w. tm w rest ≡ true) p found.2.1, nonempty))
+        keep (y ∷ u) p =
+          let t = found.0 in
+          let at : find (End i l) t ≡ Some k =
+                subst (λ w. find (End i l) w ≡ find l w) (sym p) refl ∙ found.1 in
+          (t, at, (subst (λ v. is_some v ≡ true) (sym at) refl, found.2.1, up t found.2.2),
+            λ u' cand. found.3 u' (cands u' cand))
+
+-- ---- The theorem
+
+-- A key with a shorter suffix that fits is blocked by a key with a longer one.
+shorter-blocked : (s s' : List ℕ) (t u : List trie-Tok) (rest : List ℕ) → fits s rest ≡ true → fits s' rest ≡ true
+    → leb (length s') (length s) ≡ true → same s s' ≡ false → blocks (Seg s ∷ t) (Seg s' ∷ u) rest ≡ true
+shorter-blocked s s' t u rest fs fs' le ne = go (eqb (length s') (length s)) refl
+  where
+    go : (k : Bool) → eqb (length s') (length s) ≡ k → blocks (Seg s ∷ t) (Seg s' ∷ u) rest ≡ true
+    go true e = absurd (grind (ne, same-refl s, ap (λ w. same s w) (fits-same s' s rest fs' fs (grind e))))
+    go false e = grind (fs, le, e)
+
+one-nil : (b : ℕ) (o : List trie-Tok) (y : trie-Tok) (u : List trie-Tok) → same_tok (One b) y ≡ false
+    → blocks (One b ∷ o) (y ∷ u) [] ≡ false
+one-nil b o (One _) u _ = refl
+one-nil b o (Seg _) u _ = refl
+one-nil b o Rest u _ = refl
+
+one-other : (b : ℕ) (z : ℕ) (r : List ℕ) (o : List trie-Tok) (y : trie-Tok) (u : List trie-Tok)
+    → same_tok (One b) y ≡ false → blocks (One b ∷ o) (y ∷ u) (z ∷ r) ≡ false
+one-other b z r o (One a) u ne = grind ne
+one-other b z r o (Seg _) u _ = refl
+one-other b z r o Rest u _ = refl
+
+one-step : (b : ℕ) (c l : trie-Level) (z : ℕ) (r : List ℕ) → ok_after (One b) l ≡ true → good c ≡ true
+    → ((v : Option ℕ) → search c r ≡ v → Finds c r v) → Finds l (z ∷ r) (search l (z ∷ r))
+    → Finds (Edge (One b) c l) (z ∷ r) (search (Edge (One b) c l) (z ∷ r))
+one-step b c l z r ok gc fc fl = go (eqb b z) refl
+  where
+    go : (k : Bool) → eqb b z ≡ k → Finds (Edge (One b) c l) (z ∷ r) (search (Edge (One b) c l) (z ∷ r))
+    go true e = inner (search c r) refl
+      where
+        m' : (u : List trie-Tok) → tm (One b ∷ u) (z ∷ r) ≡ tm u r
+        m' u = grind e
+        bl : (o u : List trie-Tok) → blocks (One b ∷ o) (One b ∷ u) (z ∷ r) ≡ blocks o u r
+        bl o u = grind e
+        h4 : (o u : List trie-Tok) → is_some (find l o) ≡ true → blocks o (One b ∷ u) (z ∷ r) ≡ false
+        h4 [] u _ = refl
+        h4 (One a ∷ o) u key = let ne = (after-keys (One b) l (One a) o ok key).1 in grind ne
+        h4 (Seg _ ∷ o) u _ = refl
+        h4 (Rest ∷ o) u _ = refl
+        h5 : (t : List trie-Tok) (y : trie-Tok) (u : List trie-Tok) → is_some (find c t) ≡ true
+            → same_tok (One b) y ≡ false → Cand (Edge (One b) c l) (y ∷ u) (z ∷ r) → before (One b ∷ t) (y ∷ u) ≡ true
+        h5 t (One a) u _ ne cand = absurd (grind (cand.1, ne, e))
+        h5 t (Seg _) u _ _ _ = refl
+        h5 t Rest u _ _ _ = refl
+        inner : (v : Option ℕ) → search c r ≡ v
+            → Finds (Edge (One b) c l) (z ∷ r) (search (Edge (One b) c l) (z ∷ r))
+        inner None p =
+          subst (Finds (Edge (One b) c l) (z ∷ r))
+            (sym (cond-t (eqb b z) _ _ e ∙ ap (λ w. or_else w (search l (z ∷ r))) p))
+            (skip (One b) c l (z ∷ r) (search l (z ∷ r)) ok (one-other b z r)
+              (λ u cand. fc None p u (cand-child (One b) c l u (z ∷ r) r m' bl cand)) fl)
+        inner (Some i) p =
+          subst (Finds (Edge (One b) c l) (z ∷ r))
+            (sym (cond-t (eqb b z) _ _ e ∙ ap (λ w. or_else w (search l (z ∷ r))) p))
+            (take-edge (One b) c l (z ∷ r) r i ok m' bl h4 h5 (grind) (fc (Some i) p))
+    go false e =
+      subst (Finds (Edge (One b) c l) (z ∷ r)) (sym (cond-f (eqb b z) _ _ e))
+        (skip (One b) c l (z ∷ r) (search l (z ∷ r)) ok (one-other b z r) (λ u cand. absurd (grind (cand.1, e))) fl)
+
+seg-step : (s : List ℕ) (c l : trie-Level) (rest : List ℕ) → ok_after (Seg s) l ≡ true → good c ≡ true
+    → has_key c ≡ true
+    → ((v : Option ℕ) → search c (drop (length (seg rest)) rest) ≡ v → Finds c (drop (length (seg rest)) rest) v)
+    → Finds l rest (search l rest)
+    → Finds (Edge (Seg s) c l) rest (search (Edge (Seg s) c l) rest)
+seg-step s c l rest ok gc hc fc fl = go (fits s rest) refl
+  where
+    rest' : List ℕ
+    rest' = drop (length (seg rest)) rest
+    go : (k : Bool) → fits s rest ≡ k → Finds (Edge (Seg s) c l) rest (search (Edge (Seg s) c l) rest)
+    go false e =
+      subst (Finds (Edge (Seg s) c l) rest) (sym (cond-f (fits s rest) _ _ e))
+        (skip (Seg s) c l rest (search l rest) ok h2 (λ u cand. absurd (grind (cand.1, e))) fl)
+      where
+        h2 : (o : List trie-Tok) (y : trie-Tok) (u : List trie-Tok) → same_tok (Seg s) y ≡ false
+            → blocks (Seg s ∷ o) (y ∷ u) rest ≡ false
+        h2 o (One _) u _ = refl
+        h2 o (Seg s') u ne = grind (e, ne)
+        h2 o Rest u _ = refl
+    go true e = inner (search c rest') refl
+      where
+        m : (u : List trie-Tok) → tm (Seg s ∷ u) rest ≡ tm u rest'
+        m u = grind e
+        bl : (o u : List trie-Tok) → blocks (Seg s ∷ o) (Seg s ∷ u) rest ≡ blocks o u rest'
+        bl o u = grind (e, same-refl s)
+        nonempty : tm [] rest ≡ false
+        nonempty = fits-nonempty s rest e
+        -- A key of the edges after it, with another suffix that fits, is blocked by this edge's keys.
+        other : (t : List trie-Tok) (s' : List ℕ) (u : List trie-Tok) → is_some (find c t) ≡ true
+            → same_tok (Seg s) (Seg s') ≡ false → Cand (Edge (Seg s) c l) (Seg s' ∷ u) rest → ⊥
+        other t s' u key-c ne cand =
+          let key-l : is_some (find l (Seg s' ∷ u)) ≡ true =
+                subst (λ v. is_some v ≡ true) (cond-f (same_tok (Seg s) (Seg s')) _ _ ne) cand.0 in
+          let order = after-keys (Seg s) l (Seg s') u ok key-l in
+          let key : is_some (find (Edge (Seg s) c l) (Seg s ∷ t)) ≡ true =
+                subst (λ v. is_some v ≡ true) (sym (down (Seg s) c l t)) key-c in
+          let fits' : fits s' rest ≡ true = grind cand.1 in
+          absurd (grind (cand.2 (Seg s ∷ t) key, shorter-blocked s s' t u rest e fits' (grind order.0) (grind ne)))
+        h4 : (o u : List trie-Tok) → is_some (find l o) ≡ true → blocks o (Seg s ∷ u) rest ≡ false
+        h4 [] u _ = refl
+        h4 (One _ ∷ o) u _ = refl
+        h4 (Seg s' ∷ o) u key =
+          let order = after-keys (Seg s) l (Seg s') o ok key in
+          grind (order.0, order.1, same-sym s' s)
+        h4 (Rest ∷ o) u _ = refl
+        h5 : (t : List trie-Tok) (y : trie-Tok) (u : List trie-Tok) → is_some (find c t) ≡ true
+            → same_tok (Seg s) y ≡ false → Cand (Edge (Seg s) c l) (y ∷ u) rest → before (Seg s ∷ t) (y ∷ u) ≡ true
+        h5 t (One a) u _ ne cand = absurd (grind (after-keys (Seg s) l (One a) u ok cand.0).0)
+        h5 t (Seg s') u key-c ne cand = absurd (other t s' u key-c ne cand)
+        h5 t Rest u _ _ _ = refl
+        -- After a parameter that fits and whose child has no answer, only the catch-all is left.
+        only : Finds c rest' None → (u : List trie-Tok) → Cand (Edge (Seg s) c l) u rest → u ≡ [ Rest ]
+        only none-c [] cand = absurd (grind (cand.1, nonempty))
+        only none-c (One a ∷ u) cand =
+          side-one (same_tok (Seg s) (One a)) refl
+          where
+            side-one : (k : Bool) → same_tok (Seg s) (One a) ≡ k → One a ∷ u ≡ [ Rest ]
+            side-one true q = absurd (grind q)
+            side-one false q = absurd (grind (after-keys (Seg s) l (One a) u ok cand.0).0)
+        only none-c (Seg s' ∷ u) cand = side (same_tok (Seg s) (Seg s')) refl
+          where
+            side : (k : Bool) → same_tok (Seg s) (Seg s') ≡ k → Seg s' ∷ u ≡ [ Rest ]
+            side true q =
+              let ys : Seg s ≡ Seg s' = same_tok-eq (Seg s) (Seg s') q in
+              absurd (none-c u (cand-child (Seg s) c l u rest rest' m bl
+                (subst (λ w. Cand (Edge (Seg s) c l) (w ∷ u) rest) (sym ys) cand)))
+            side false q =
+              let some-key = has_key-find c gc hc in
+              absurd (other some-key.0 s' u some-key.1 q cand)
+        only none-c (Rest ∷ u) cand = ap (λ w. Rest ∷ w) (tm-nil u (grind cand.1))
+        last : Finds c rest' None → (v : Option ℕ) → find l [ Rest ] ≡ v → Finds (Edge (Seg s) c l) rest v
+        last none-c None q = λ u cand.
+          let at : u ≡ [ Rest ] = only none-c u cand in
+          absurd (grind (subst (λ w. is_some (find (Edge (Seg s) c l) w) ≡ true) at cand.0, q))
+        last none-c (Some i) q =
+          ([ Rest ], q, (grind q, grind nonempty, λ o _. blocks-rest o [] rest), λ u cand. inl (only none-c u cand))
+        inner : (v : Option ℕ) → search c rest' ≡ v → Finds (Edge (Seg s) c l) rest (search (Edge (Seg s) c l) rest)
+        inner (Some i) p =
+          subst (Finds (Edge (Seg s) c l) rest)
+            (sym (cond-t (fits s rest) _ _ e ∙ ap (λ w. or_else w (catch l)) p))
+            (take-edge (Seg s) c l rest rest' i ok m bl h4 h5 nonempty (fc (Some i) p))
+        inner None p =
+          subst (Finds (Edge (Seg s) c l) rest)
+            (sym (cond-t (fits s rest) _ _ e ∙ ap (λ w. or_else w (catch l)) p ∙ catch-find l))
+            (last (fc None p) (find l [ Rest ]) refl)
+
+rest-step : (c l : trie-Level) (rest : List ℕ) → ok_after Rest l ≡ true → Finds l rest (search l rest)
+    → Finds (Edge Rest c l) rest (search (Edge Rest c l) rest)
+rest-step c l rest ok fl = go (ltb 0 (length rest)) refl
+  where
+    h2 : (o : List trie-Tok) (y : trie-Tok) (u : List trie-Tok) → same_tok Rest y ≡ false
+        → blocks (Rest ∷ o) (y ∷ u) rest ≡ false
+    h2 o y u _ = blocks-from-rest o (y ∷ u) rest
+    kinds : (y : trie-Tok) → in_order Rest y ≡ true → same_tok Rest y ≡ false → ⊥
+    kinds (One _) a _ = grind a
+    kinds (Seg _) a _ = grind a
+    kinds Rest _ b = grind b
+    least : ltb 0 (length rest) ≡ true → Least (Edge Rest c l) [ Rest ] rest
+    least e [] cand = absurd (grind (cand.1, e))
+    least e (y ∷ u) cand = side (same_tok Rest y) refl
+      where
+        side : (k : Bool) → same_tok Rest y ≡ k → (y ∷ u ≡ [ Rest ]) ⊎ (before [ Rest ] (y ∷ u) ≡ true)
+        side true q =
+          let ry : Rest ≡ y = same_tok-eq Rest y q in
+          inl (subst (λ w. w ∷ u ≡ [ Rest ]) ry (ap (λ w. Rest ∷ w)
+            (tm-nil u (grind (subst (λ w. tm (w ∷ u) rest ≡ true) (sym ry) cand.1)))))
+        side false q =
+          let key-l : is_some (find l (y ∷ u)) ≡ true =
+                subst (λ v. is_some v ≡ true) (cond-f (same_tok Rest y) _ _ q) cand.0 in
+          let order = after-keys Rest l y u ok key-l in
+          absurd (kinds y order.0 order.1)
+    go : (k : Bool) → ltb 0 (length rest) ≡ k → Finds (Edge Rest c l) rest (search (Edge Rest c l) rest)
+    go false e =
+      subst (Finds (Edge Rest c l) rest) (sym (cond-f (ltb 0 (length rest)) _ _ e))
+        (skip Rest c l rest (search l rest) ok h2 (λ u cand. absurd (grind (cand.1, e))) fl)
+    go true e = inner (end_of c) refl
+      where
+        inner : (v : Option ℕ) → end_of c ≡ v → Finds (Edge Rest c l) rest (search (Edge Rest c l) rest)
+        inner None p =
+          subst (Finds (Edge Rest c l) rest)
+            (sym (cond-t (ltb 0 (length rest)) _ _ e ∙ ap (λ w. or_else w (search l rest)) p))
+            (skip Rest c l rest (search l rest) ok h2
+              (λ u cand.
+                let empty : u ≡ [] = tm-nil u (grind cand.1) in
+                let key : is_some (find (Edge Rest c l) [ Rest ]) ≡ true =
+                      subst (λ w. is_some (find (Edge Rest c l) (Rest ∷ w)) ≡ true) empty cand.0 in
+                absurd (grind (key, end_of-find c, p)))
+              fl)
+        inner (Some i) p =
+          subst (Finds (Edge Rest c l) rest)
+            (sym (cond-t (ltb 0 (length rest)) _ _ e ∙ ap (λ w. or_else w (search l rest)) p))
+            ([ Rest ], end_of-find c ∙ p, (grind (end_of-find c, p), grind e, λ o _. blocks-rest o [] rest), least e)
+
+pub search-finds : (l : trie-Level) (rest : List ℕ) → good l ≡ true → Finds l rest (search l rest)
+search-finds Empty rest _ = λ u cand. absurd (grind cand.0)
+search-finds (End i l) [] _ =
+    ([], refl, (refl, refl, λ o _. blocks-nil o []),
+      λ u cand. elim u as (λ w. Cand (End i l) w [] → (w ≡ []) ⊎ (before [] w ≡ true)) [
+        | [] ↦ λ _. inl refl
+        | y ∷ v ↦ λ c. absurd (grind (tm-nil (y ∷ v) c.1))
+        ] cand)
+search-finds (End i l) (z ∷ r) g =
+    let nonempty : tm [] (z ∷ r) ≡ false = grind in
+    subst (Finds (End i l) (z ∷ r)) (sym (cond-f (eqb (length (z ∷ r)) 0) _ _ nonempty))
+      (skip-end i l (z ∷ r) (search l (z ∷ r)) nonempty (search-finds l (z ∷ r) g))
+search-finds (Edge (One b) c l) [] g =
+    skip (One b) c l [] (search l []) (grind g) (one-nil b) (λ u cand. absurd (grind cand.1)) (search-finds l [] (grind g))
+search-finds (Edge (One b) c l) (z ∷ r) g =
+    one-step b c l z r (grind g) (grind g) (λ v p. subst (Finds c r) p (search-finds c r (grind g))) (search-finds l (z ∷ r) (grind g))
+search-finds (Edge (Seg s) c l) rest g =
+    seg-step s c l rest (grind g) (grind g) (grind g)
+      (λ v p. subst (Finds c (drop (length (seg rest)) rest)) p (search-finds c (drop (length (seg rest)) rest) (grind g)))
+      (search-finds l rest (grind g))
+search-finds (Edge Rest c l) rest g = rest-step c l rest (grind g) (search-finds l rest (grind g))
+

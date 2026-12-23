@@ -1,0 +1,45 @@
+// Copyright 2026 The matchit-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A few routes and the paths that find them.
+
+ghost { from Rattle.matchit.specs use same };
+
+use matchit::Router;
+
+/// Whether a path is `/health`, asked of a router that has only that route. The proof takes `winner-static` from
+/// matchit-rattle's lemmas.
+fn is_health(path: &str) -> bool
+    ensures { result ≡ same [ 47, 104, 101, 97, 108, 116, 104 ] path.now }
+{
+    let mut router = Router::new();
+    match router.insert("/health", 0u8) {
+        _ => {}
+    }
+    router.at(path).is_ok()
+}
+
+#[unconfined]
+fn main() {
+    let mut router = Router::new();
+    for (route, value) in [("/home", "Welcome!"), ("/users/{id}", "A user"), ("/images/img-{id}.png", "An image"), ("/{*rest}", "Anything else")] {
+        match router.insert(route, value) {
+            Ok(()) => {}
+            Err(_) => println!("refused: {}", route),
+        }
+    }
+    for path in ["/home", "/users/978", "/images/img-1.png", "/static/app.css", "/"] {
+        match router.at(path) {
+            Ok(m) => {
+                let id = match m.params.get("id") {
+                    Some(v) => v,
+                    None => "-",
+                };
+                println!("{} -> {} (id: {}, parameters: {})", path, m.value, id, m.params.len());
+            }
+            Err(_) => println!("{} -> not found", path),
+        }
+    }
+    println!("/health is the health route: {}", is_health("/health"));
+    println!("/healthz is the health route: {}", is_health("/healthz"));
+}

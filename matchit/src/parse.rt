@@ -1,0 +1,209 @@
+// Copyright 2026 The matchit-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Reading a route: `{{` and `}}` become one brace each, the braces of a parameter are found, and the route becomes a
+//! list of parts. Each function is one step of the definition in `specs/Lib.antt`.
+
+use crate::error::InsertError;
+
+/// A part of a route
+#[derive(Drop)]
+pub enum Part {
+    /// Bytes that the path has to have
+    Static(Vec<u8>),
+    /// `{name}`, and the bytes after it up to and including the next `/`, or to the end of the route
+    Param(Vec<u8>, Vec<u8>),
+    /// `{*name}` at the end
+    CatchAll(Vec<u8>),
+}
+
+/// A byte of a route after unescaping, or a name between braces
+#[derive(Drop)]
+pub enum Token {
+    Byte(u8),
+    Wild(Vec<u8>),
+}
+
+/// Where the reading of the tokens is: in static bytes, or in the suffix of a parameter
+#[derive(Drop)]
+pub enum Mode {
+    Lit(Vec<u8>),
+    Suf(Vec<u8>, Vec<u8>),
+}
+
+/// Unescapes the bytes: `{{` and `}}`, read from the left, become one brace that is marked.
+pub fn unescape(pending: Option<u8>, rest: &[u8], mut out: Vec<(u8, bool)>) -> Vec<(u8, bool)>
+    ensures { result ≡ out ++ specs.unescape pending rest.now }
+{
+    match rest.split_first() {
+        None => {
+            match pending {
+                None => out,
+                Some(c) => {
+                    out.push((c, false));
+                    out
+                }
+            }
+        }
+        Some((x, r)) => {
+            let x = *x;
+            match pending {
+                None => unescape(Some(x), r, out),
+                Some(c) => {
+                    if (c == 123 && x == 123) || (c == 125 && x == 125) {
+                        out.push((c, true));
+                        unescape(None, r, out)
+                    } else {
+                        out.push((c, false));
+                        unescape(Some(x), r, out)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Finds the names between braces. `state` is the name read so far, if the reading is inside braces.
+pub fn lex(state: Option<Vec<u8>>, mut acc: Vec<Token>, rest: &[(u8, bool)]) -> Result<Vec<Token>, InsertError>
+    ensures { result ≡ specs.lex state acc rest.now }
+{
+    match rest.split_first() {
+        None => {
+            match state {
+                None => Ok(acc),
+                Some(_) => Err(InsertError::InvalidParam),
+            }
+        }
+        Some((x, r)) => {
+            let c = x.0;
+            let e = x.1;
+            match state {
+                None => {
+                    if c == 125 && !e {
+                        Err(InsertError::InvalidParam)
+                    } else if c == 123 && !e {
+                        lex(Some(Vec::new()), acc, r)
+                    } else {
+                        acc.push(Token::Byte(c));
+                        lex(None, acc, r)
+                    }
+                }
+                Some(mut name) => {
+                    if name.len() == 0 {
+                        if c == 125 {
+                            Err(InsertError::InvalidParam)
+                        } else {
+                            name.push(c);
+                            lex(Some(name), acc, r)
+                        }
+                    } else if c == 125 {
+                        if e {
+                            name.push(c);
+                            lex(Some(name), acc, r)
+                        } else if name.len() == 1 && name[0] == 42 {
+                            Err(InsertError::InvalidParam)
+                        } else {
+                            acc.push(Token::Wild(name));
+                            lex(None, acc, r)
+                        }
+                    } else if c == 42 || c == 47 {
+                        Err(InsertError::InvalidParam)
+                    } else {
+                        name.push(c);
+                        lex(Some(name), acc, r)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The bytes of a name after its first, which is the `*` of a catch-all
+fn tail(name: &[u8]) -> Vec<u8>
+    ensures { result ≡ drop 1 name.now }
+{
+    match name.split_first() {
+        Some((_, t)) => t.to_vec(),
+        None => Vec::new(),
+    }
+}
+
+/// Static bytes become a part unless there are none.
+fn push_lit(mut acc: Vec<Part>, s: Vec<u8>) -> Vec<Part>
+    ensures { result ≡ acc ++ specs.lit s }
+{
+    if s.len() != 0 {
+        acc.push(Part::Static(s));
+    }
+    acc
+}
+
+/// Makes the parts of the tokens: static bytes, a parameter with its suffix up to the next `/`, or a catch-all.
+pub fn build(mode: Mode, acc: Vec<Part>, rest: &[Token]) -> Result<Vec<Part>, InsertError>
+    ensures { result ≡ specs.build mode acc rest.now }
+{
+    match rest.split_first() {
+        None => {
+            match mode {
+                Mode::Lit(s) => Ok(push_lit(acc, s)),
+                Mode::Suf(n, s) => {
+                    let mut acc = acc;
+                    acc.push(Part::Param(n, s));
+                    Ok(acc)
+                }
+            }
+        }
+        Some((t, r)) => {
+            match mode {
+                Mode::Lit(mut s) => {
+                    match t {
+                        Token::Byte(b) => {
+                            s.push(*b);
+                            build(Mode::Lit(s), acc, r)
+                        }
+                        Token::Wild(n) => {
+                            if n.len() != 0 && n[0] == 42 {
+                                if r.len() == 0 {
+                                    let mut acc = push_lit(acc, s);
+                                    acc.push(Part::CatchAll(tail(n)));
+                                    Ok(acc)
+                                } else {
+                                    Err(InsertError::InvalidCatchAll)
+                                }
+                            } else {
+                                build(Mode::Suf(n.clone(), Vec::new()), push_lit(acc, s), r)
+                            }
+                        }
+                    }
+                }
+                Mode::Suf(n, mut s) => {
+                    match t {
+                        Token::Byte(b) => {
+                            if *b == 47 {
+                                s.push(47);
+                                let mut acc = acc;
+                                acc.push(Part::Param(n, s));
+                                build(Mode::Lit(Vec::new()), acc, r)
+                            } else {
+                                s.push(*b);
+                                build(Mode::Suf(n, s), acc, r)
+                            }
+                        }
+                        Token::Wild(_) => Err(InsertError::InvalidParamSegment),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The parts of a route, or why it is wrong
+pub fn parse(route: &[u8]) -> Result<Vec<Part>, InsertError>
+    ensures { result ≡ specs.parse route.now }
+{
+    let unescaped = unescape(None, route, Vec::new());
+    match lex(None, Vec::new(), unescaped.as_slice()) {
+        Ok(tokens) => build(Mode::Lit(Vec::new()), Vec::new(), tokens.as_slice()),
+        Err(e) => Err(e),
+    }
+}

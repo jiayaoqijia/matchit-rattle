@@ -1,0 +1,143 @@
+-- Copyright 2026 The matchit-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The tree's proofs: `find` gives the routes, `ins` adds one, `search` gives the definition's winner.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, not, refl, true, ℕ, ⊤, ◌&&◌,
+    ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use drop, get_elem?, get_or, take
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.matchit.types use parse-Part, Static, Param, CatchAll, trie-Tok, One, Seg, Rest, trie-Level, Empty, End, Edge
+from Rattle.matchit.specs use
+    seg, has_slash, same, starts, ends, fits, Found, cons_found, matches, bytes, toks, blocks, blocked, tless,
+    same_tok, before, Best, better, pick, winner, tm, same_toks, or_else, first_index, find, end_of, catch, search,
+    chain, goes_before, ins, grow, in_order, ok_after, has_key, good, is_some, Rep
+
+
+-- ---- Equality and order of tokens
+
+pub same-refl : (s : List ℕ) → same s s ≡ true
+same-refl [] = refl
+same-refl (x ∷ xs) = grind (same-refl xs)
+
+pub same-eq : (a b : List ℕ) → same a b ≡ true → a ≡ b
+same-eq [] [] _ = refl
+same-eq [] (_ ∷ _) h = absurd (grind h)
+same-eq (_ ∷ _) [] h = absurd (grind h)
+same-eq (x ∷ xs) (y ∷ ys) h = let rest = same-eq xs ys (grind h) in grind (rest, h)
+
+pub same_tok-refl : (x : trie-Tok) → same_tok x x ≡ true
+same_tok-refl (One a) = grind
+same_tok-refl (Seg s) = same-refl s
+same_tok-refl Rest = refl
+
+pub same_tok-eq : (x y : trie-Tok) → same_tok x y ≡ true → x ≡ y
+same_tok-eq (One a) (One b) h = grind h
+same_tok-eq (One _) (Seg _) h = absurd (grind h)
+same_tok-eq (One _) Rest h = absurd (grind h)
+same_tok-eq (Seg _) (One _) h = absurd (grind h)
+same_tok-eq (Seg s) (Seg t) h = ap Seg (same-eq s t h)
+same_tok-eq (Seg _) Rest h = absurd (grind h)
+same_tok-eq Rest (One _) h = absurd (grind h)
+same_tok-eq Rest (Seg _) h = absurd (grind h)
+same_tok-eq Rest Rest _ = refl
+
+pub same_toks-refl : (t : List trie-Tok) → same_toks t t ≡ true
+same_toks-refl [] = refl
+same_toks-refl (x ∷ xs) = grind (same_tok-refl x, same_toks-refl xs)
+
+pub same_toks-eq : (a b : List trie-Tok) → same_toks a b ≡ true → a ≡ b
+same_toks-eq [] [] _ = refl
+same_toks-eq [] (_ ∷ _) h = absurd (grind h)
+same_toks-eq (_ ∷ _) [] h = absurd (grind h)
+same_toks-eq (x ∷ xs) (y ∷ ys) h =
+    let head = same_tok-eq x y (grind h) in
+    let rest = same_toks-eq xs ys (grind h) in
+    grind (head, rest)
+
+pub tless-irrefl : (x : trie-Tok) → tless x x ≡ false
+tless-irrefl (One a) = grind
+tless-irrefl (Seg _) = refl
+tless-irrefl Rest = refl
+
+pub before-irrefl : (t : List trie-Tok) → before t t ≡ false
+before-irrefl [] = refl
+before-irrefl (x ∷ xs) = grind (tless-irrefl x, before-irrefl xs)
+
+-- Two tokens are in order one way at most, and not when they are the same.
+tless-asym : (x y : trie-Tok) → tless x y ≡ true → (tless y x ≡ false) × (same_tok y x ≡ false)
+tless-asym (One a) (One b) h = (grind h, grind h)
+tless-asym (One _) (Seg _) _ = (refl, refl)
+tless-asym (One _) Rest _ = (refl, refl)
+tless-asym (Seg _) (One _) h = absurd (grind h)
+tless-asym (Seg _) (Seg _) h = absurd (grind h)
+tless-asym (Seg _) Rest _ = (refl, refl)
+tless-asym Rest (One _) h = absurd (grind h)
+tless-asym Rest (Seg _) h = absurd (grind h)
+tless-asym Rest Rest h = absurd (grind h)
+
+pub before-asym : (a b : List trie-Tok) → before a b ≡ true → before b a ≡ false
+before-asym [] [] _ = refl
+before-asym [] (_ ∷ _) _ = refl
+before-asym (_ ∷ _) [] h = absurd (grind h)
+before-asym (x ∷ xs) (y ∷ ys) h = go (tless x y) refl (before-asym xs ys)
+  where
+    go : (k : Bool) → tless x y ≡ k → (before xs ys ≡ true → before ys xs ≡ false) → before (y ∷ ys) (x ∷ xs) ≡ false
+    go true e _ = let a = tless-asym x y e in grind (a.0, a.1)
+    go false e rec =
+      let both : (same_tok x y ≡ true) × (before xs ys ≡ true) = grind (h, e) in
+      let same : x ≡ y = same_tok-eq x y both.0 in
+      let back : before ys xs ≡ false = rec both.1 in
+      subst (λ z. before (y ∷ ys) (z ∷ xs) ≡ false) (sym same)
+        (grind (tless-irrefl y, same_tok-refl y, back))
+
+-- ---- Facts of one level
+
+pub tm-nil : (t : List trie-Tok) → tm t [] ≡ true → t ≡ []
+tm-nil [] _ = refl
+tm-nil (One _ ∷ _) h = absurd (grind h)
+tm-nil (Seg _ ∷ _) h = absurd (grind h)
+tm-nil (Rest ∷ _) h = absurd (grind h)
+
+pub blocks-nil : (o : List trie-Tok) (rest : List ℕ) → blocks o [] rest ≡ false
+blocks-nil [] _ = refl
+blocks-nil (One _ ∷ _) [] = refl
+blocks-nil (One _ ∷ _) (_ ∷ _) = refl
+blocks-nil (Seg _ ∷ _) _ = refl
+blocks-nil (Rest ∷ _) _ = refl
+
+pub end_of-find : (l : trie-Level) → find l [] ≡ end_of l
+end_of-find Empty = refl
+end_of-find (End _ _) = refl
+end_of-find (Edge _ _ l) = end_of-find l
+
+pub search-nil : (l : trie-Level) → search l [] ≡ end_of l
+search-nil Empty = refl
+search-nil (End _ _) = refl
+search-nil (Edge (One _) _ l) = search-nil l
+search-nil (Edge (Seg s) _ l) = grind (search-nil l)
+search-nil (Edge Rest _ l) = search-nil l
+
+pub catch-find : (l : trie-Level) → catch l ≡ find l [ Rest ]
+catch-find Empty = refl
+catch-find (End _ l) = catch-find l
+catch-find (Edge (One _) _ l) = catch-find l
+catch-find (Edge (Seg _) _ l) = catch-find l
+catch-find (Edge Rest c _) = sym (end_of-find c)
+
+-- The first tokens of the keys after an edge come after it, and differ from it.
+pub after-keys : (x : trie-Tok) (l : trie-Level) (y : trie-Tok) (u : List trie-Tok)
+    → ok_after x l ≡ true → is_some (find l (y ∷ u)) ≡ true → (in_order x y ≡ true) × (same_tok x y ≡ false)
+after-keys x Empty _ _ _ h = absurd (grind h)
+after-keys x (End _ l) y u ok h = after-keys x l y u ok h
+after-keys x (Edge z c l) y u ok h = go (same_tok z y) refl (after-keys x l y u (grind ok))
+  where
+    go : (k : Bool) → same_tok z y ≡ k
+        → (is_some (find l (y ∷ u)) ≡ true → (in_order x y ≡ true) × (same_tok x y ≡ false))
+        → (in_order x y ≡ true) × (same_tok x y ≡ false)
+    go true e _ =
+      let zy : z ≡ y = same_tok-eq z y e in
+      subst (λ w. (in_order x w ≡ true) × (same_tok x w ≡ false)) zy (grind ok, grind ok)
+    go false e rec = rec (grind (h, e))

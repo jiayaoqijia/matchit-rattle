@@ -1,0 +1,204 @@
+// Copyright 2026 The matchit-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The router: the routes in the order they were inserted, each with its text and its value, and the tree of their
+//! tokens. `at` searches the tree, which gives the route that `specs.winner` picks.
+
+ghost { from native.List use get_elem?, get_or, set };
+
+use core::marker::Model;
+
+use crate::error::{InsertError, MatchError};
+use crate::matching::{first_conflict, position};
+use crate::params::Params;
+use crate::parse::{parse, Part};
+use crate::trie::{grow, ins, search, toks, Level};
+
+/// A set of routes, each with a value
+#[derive(Drop)]
+pub struct Router<V> {
+    routes: Vec<Vec<Part>>,
+    texts: Vec<String>,
+    values: Vec<V>,
+    trie: Level,
+    ghost aligned: { (length texts ≡ length routes) × (length values ≡ length routes) × specs.Rep trie routes },
+}
+
+/// Other crates see a router as its routes' parts, their texts and their values, in the order they were inserted.
+impl<V> Model for Router<V> {
+    ghost Value = { specs.State V };
+    ghost Router = { λ routes texts values trie. (routes, texts, values) };
+}
+
+/// The value of the route that matched, as `&V` or `&mut V`, and its parameters
+#[derive(Drop)]
+pub struct Match<'r, 'p, V> {
+    pub value: V,
+    pub params: Params<'r, 'p>,
+}
+
+/// Why `merge` refused some routes: the error of each, in the order of the other router
+#[derive(Drop)]
+pub struct MergeError(pub Vec<InsertError>);
+
+impl<V> Router<V> {
+    /// A router with no routes
+    pub fn new() -> Router<V>
+        ensures { result ≡ ([], [], []) }
+    {
+        Router { routes: Vec::new(), texts: Vec::new(), values: Vec::new(), trie: Level::Empty }
+    }
+
+    /// Inserts a route, unless it is wrong or conflicts with one that is there: then nothing changes.
+    pub fn insert(&mut self, route: &str, value: V) -> Result<(), InsertError>
+    where
+        V: Drop,
+        ensures {
+            elim (specs.parse route.now) [
+              | Err e ↦ (result ≡ Err e) × (self.new.0 ≡ self.old.0) × (self.new.2 ≡ self.old.2)
+                  × (self.new.1 ≡ self.old.1)
+              | Ok parts ↦ elim (specs.first_conflict self.old.0 parts 0) [
+                  | Some j ↦ (result ≡ Err (types.Conflict (get_or self.old.1 j [])))
+                      × (self.new.0 ≡ self.old.0) × (self.new.2 ≡ self.old.2)
+                      × (self.new.1 ≡ self.old.1)
+                  | None ↦ (result ≡ Ok tt) × (self.new.0 ≡ self.old.0 ++ [ parts ])
+                      × (self.new.2 ≡ self.old.2 ++ [ value ]) × (self.new.1 ≡ self.old.1 ++ [ route.now ])
+                  ]
+            ]
+        }
+    {
+        match parse(route.as_bytes()) {
+            Err(e) => Err(e),
+            Ok(parts) => {
+                match first_conflict(self.routes.as_slice(), parts.as_slice(), 0) {
+                    Some(j) => Err(InsertError::Conflict { with: self.texts[j].clone() }),
+                    None => {
+                        let t = toks(parts.as_slice());
+                        let old = core::mem::replace(&mut self.trie, Level::Empty);
+                        self.trie = ins(old, t.as_slice(), self.routes.len());
+                        self.routes.push(parts);
+                        self.texts.push(String::from(route));
+                        self.values.push(value);
+                        Ok(())
+                    }
+                }
+            }
+        }
+    }
+
+    /// The value and the parameters of the route that wins for this path
+    pub fn at<'r, 'p>(&'r self, path: &'p str) -> Result<Match<'r, 'p, &'r V>, MatchError>
+        ensures {
+            elim (specs.winner self.now.0 path.now) [
+              | None ↦ result ≡ Err types.NotFound
+              | Some w ↦ elim result [
+                  | Err _ ↦ ⊥
+                  | Ok m ↦ (get_elem? self.now.2 w.0 ≡ Some m.value.now) × (m.params.found ≡ w.1)
+                      × (m.params.path ≡ path.now)
+                  ]
+            ]
+        }
+    {
+        match search(&self.trie, path.as_bytes()) {
+            None => Err(MatchError::NotFound),
+            Some(i) => Ok(Match { value: &self.values[i], params: Params::new(path, self.routes[i].as_slice()) }),
+        }
+    }
+
+    /// The same as `at`, with the value to change
+    pub fn at_mut<'r, 'p>(&'r mut self, path: &'p str) -> Result<Match<'r, 'p, &'r mut V>, MatchError>
+        ensures {
+            (self.new.0 ≡ self.old.0) × (self.new.1 ≡ self.old.1) ×
+            elim (specs.winner self.old.0 path.now) [
+              | None ↦ (result ≡ Err types.NotFound) × (self.new.2 ≡ self.old.2)
+              | Some w ↦ elim result [
+                  | Err _ ↦ ⊥
+                  | Ok m ↦ (get_elem? self.old.2 w.0 ≡ Some m.value.old)
+                      × (self.new.2 ≡ set self.old.2 w.0 m.value.new)
+                      × (m.params.found ≡ w.1) × (m.params.path ≡ path.now)
+                  ]
+            ]
+        }
+    {
+        match search(&self.trie, path.as_bytes()) {
+            None => Err(MatchError::NotFound),
+            Some(i) => Ok(Match { value: &mut self.values[i], params: Params::new(path, self.routes[i].as_slice()) }),
+        }
+    }
+
+    /// Inserts each route of the other router, in the order it was inserted there, as `insert` would; the errors are
+    /// those of the routes that weren't inserted.
+    pub fn merge(&mut self, other: Router<V>) -> Result<(), MergeError>
+    where
+        V: Drop,
+        ensures {
+            let m = specs.merging (self.old.0, self.old.1, self.old.2) other.1 other.2 [] in
+            (self.new.0 ≡ m.0.0) × (self.new.1 ≡ m.0.1) × (self.new.2 ≡ m.0.2)
+              × elim result [ | Ok _ ↦ length m.1 ≡ 0 | Err e ↦ (e.field-0 ≡ m.1) × (0 < length m.1) ]
+        }
+    {
+        let Router { routes: _, texts, values, trie: _ } = other;
+        let errors = self.merge_from(texts.as_slice(), values, Vec::new());
+        if errors.len() == 0 { Ok(()) } else { Err(MergeError(errors)) }
+    }
+
+    fn merge_from(&mut self, texts: &[String], mut values: Vec<V>, mut errors: Vec<InsertError>) -> Vec<InsertError>
+    where
+        V: Drop,
+        ensures {
+            let m = specs.merging (self.old.0, self.old.1, self.old.2) texts.now values errors in
+            (self.new.0 ≡ m.0.0) × (self.new.1 ≡ m.0.1) × (self.new.2 ≡ m.0.2) × (result ≡ m.1)
+        }
+    {
+        match texts.split_first() {
+            None => errors,
+            Some((t, ts)) => {
+                if values.len() == 0 {
+                    errors
+                } else {
+                    let v = values.remove(0);
+                    match self.insert(t.as_str(), v) {
+                        Ok(()) => {}
+                        Err(e) => errors.push(e),
+                    }
+                    self.merge_from(ts, values, errors)
+                }
+            }
+        }
+    }
+
+    /// Removes the route written as it was inserted, with the same names, and gives its value.
+    pub fn remove(&mut self, route: &str) -> Option<V>
+        ensures {
+            elim (specs.removal self.old.0 route.now) [
+              | None ↦ (result ≡ None) × (self.new.0 ≡ self.old.0) × (self.new.2 ≡ self.old.2)
+              | Some j ↦ (result ≡ get_elem? self.old.2 j)
+                  × (self.new.0 ≡ take j self.old.0 ++ drop (j + 1) self.old.0)
+                  × (self.new.2 ≡ take j self.old.2 ++ drop (j + 1) self.old.2)
+            ]
+        }
+    {
+        match parse(route.as_bytes()) {
+            Err(_) => None,
+            Ok(parts) => {
+                match position(self.routes.as_slice(), parts.as_slice(), 0) {
+                    None => None,
+                    Some(j) => {
+                        let _ = self.routes.remove(j);
+                        let _ = self.texts.remove(j);
+                        let value = self.values.remove(j);
+                        self.trie = grow(Level::Empty, self.routes.as_slice(), 0);
+                        Some(value)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The number of routes
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.0 }
+    {
+        self.routes.len()
+    }
+}

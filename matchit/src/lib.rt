@@ -1,0 +1,20 @@
+// Copyright 2026 The matchit-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A URL router: routes with parameters, and the value of the route that a path matches. The port of the Rust crate
+//! `matchit` 0.9.2. `specs/Lib.antt` defines what a route is, when a path matches it, which route wins, and when two
+//! routes conflict, without the tree.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod error;
+mod matching;
+mod params;
+mod parse;
+mod router;
+mod trie;
+
+pub use error::{InsertError, MatchError};
+pub use params::Params;
+pub use router::{Match, MergeError, Router};

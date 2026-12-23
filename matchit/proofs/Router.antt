@@ -1,0 +1,71 @@
+-- Copyright 2026 The matchit-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, not, refl, true, ℕ, ⊤, ◌&&◌,
+    ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use drop, elements, get_elem?, get_or, take
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.matchit.types use parse-Part, Static, Param, CatchAll, trie-Tok, One, Seg, Rest, trie-Level, Empty, End, Edge
+from Rattle.matchit.specs use
+    seg, has_slash, same, starts, ends, fits, Found, cons_found, matches, bytes, toks, blocks, blocked, tless,
+    same_tok, before, Best, better, pick, winner, tm, same_toks, or_else, first_index, find, end_of, catch, search,
+    chain, goes_before, ins, grow, in_order, ok_after, has_key, good, is_some, Rep
+from Rattle.matchit.crate.proofs.Pick use Answer, search-winner
+from Rattle.matchit.crate.proofs.Insert use find-ins, find-grow, good-grow, good-ins
+from Rattle.matchit.crate.proofs.Basics use
+    same-refl, same-eq, same_tok-refl, same_tok-eq, same_toks-refl, same_toks-eq, tless-irrefl, before-irrefl,
+    before-asym, tm-nil, blocks-nil, end_of-find, search-nil, catch-find, after-keys
+from Rattle.matchit.crate.proofs.Search use Unblocked, Cand, Least, Finds, cond-f, cond-t, search-finds
+
+-- What `at` uses: the place that the tree gives is a route's, and it is the winner's.
+
+pub found-none : (l : trie-Level) (routes : List (List parse-Part)) (path : List ℕ) → Rep l routes → search l path ≡ None
+    → winner routes path ≡ None
+found-none l routes path rep e = subst (Answer routes path) e (search-winner l routes path rep)
+
+pub found-route : (l : trie-Level) (routes : List (List parse-Part)) (path : List ℕ) (i : ℕ) → Rep l routes
+    → search l path ≡ Some i → (r : List parse-Part) × (get_elem? routes i ≡ Some r) × (found : List Found)
+      × (matches r 0 path ≡ Some found) × (winner routes path ≡ Some (i, found, toks r))
+found-route l routes path i rep e = subst (Answer routes path) e (search-winner l routes path rep)
+
+pub found-below : (l : trie-Level) (routes : List (List parse-Part)) (path : List ℕ) (i : ℕ) → Rep l routes
+    → search l path ≡ Some i → i < length routes
+found-below l routes path i rep e = let a = found-route l routes path i rep e in grind (elements, a.1)
+
+-- The first route with these tokens, after one more route
+first_index-snoc : (rs : List (List parse-Part)) (r : List parse-Part) (u : List trie-Tok) (k : ℕ)
+    → first_index (rs ++ [ r ]) u k ≡ or_else (first_index rs u k) (cond (same_toks u (toks r)) (Some (k + length rs)) None)
+first_index-snoc [] r u k = go (same_toks u (toks r)) refl
+  where
+    go : (s : Bool) → same_toks u (toks r) ≡ s
+        → first_index [ r ] u k ≡ or_else (first_index [] u k) (cond (same_toks u (toks r)) (Some (k + length {A = List parse-Part} [])) None)
+    go true e = grind e
+    go false e = grind e
+first_index-snoc (a ∷ rs) r u k = go (same_toks u (toks a)) refl (first_index-snoc rs r u (k + 1))
+  where
+    go : (s : Bool) → same_toks u (toks a) ≡ s
+        → first_index (rs ++ [ r ]) u (k + 1)
+          ≡ or_else (first_index rs u (k + 1)) (cond (same_toks u (toks r)) (Some (k + 1 + length rs)) None)
+        → first_index ((a ∷ rs) ++ [ r ]) u k
+          ≡ or_else (first_index (a ∷ rs) u k) (cond (same_toks u (toks r)) (Some (k + length (a ∷ rs))) None)
+    go true e _ = grind e
+    go false e rec = grind (e, rec)
+
+-- A route that `insert` adds: the tree with its tokens is the tree of the longer list.
+pub rep-push : (l : trie-Level) (rs : List (List parse-Part)) (r : List parse-Part) → Rep l rs
+    → Rep (ins l (toks r) (length rs)) (rs ++ [ r ])
+rep-push l rs r rep = (good-ins l (toks r) (length rs) rep.0, λ u. go u (same_toks u (toks r)) refl)
+  where
+    go : (u : List trie-Tok) (s : Bool) → same_toks u (toks r) ≡ s
+        → find (ins l (toks r) (length rs)) u ≡ first_index (rs ++ [ r ]) u 0
+    go u true e =
+      let uu : u ≡ toks r = same_toks-eq u (toks r) e in
+      find-ins l (toks r) u (length rs) rep.0
+        ∙ grind (e, rep.1 (toks r), ap (λ w. first_index rs w 0) uu, first_index-snoc rs r u 0)
+    go u false e = find-ins l (toks r) u (length rs) rep.0 ∙ grind (e, rep.1 u, first_index-snoc rs r u 0)
+
+-- The tree that `remove` builds again
+pub rep-grow : (rs : List (List parse-Part)) → Rep (grow Empty rs 0) rs
+rep-grow rs = (good-grow Empty rs 0 refl, λ u. find-grow Empty rs 0 u refl)

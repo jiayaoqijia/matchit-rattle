@@ -1,0 +1,465 @@
+-- Copyright 2026 The matchit-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a route is, when a path matches it, which route wins, and when two routes conflict.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, leb, length, ltb, min, not, true, ℕ, ⊤,
+    ◌&&◌, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use drop, get_elem?, get_or, take
+from std.Logic use Lift
+from Rattle.core.specs.Text.Str use between
+pub mod Lemmas
+from Rattle.matchit.types use
+    error-InsertError, Conflict, InvalidCatchAll, InvalidParam, InvalidParamSegment, parse-Mode, parse-Part, parse-Token, Byte,
+    CatchAll, Lit, Param, Static, Suf, Wild, trie-Tok, One, Seg, Rest, trie-Level, Empty, End, Edge
+
+-- ---- Reading a route
+
+-- `{{` and `}}`, read from the left, become one brace each, marked as escaped. `pending` is a byte not yet placed.
+abbrev pub pair : ℕ → ℕ → Bool
+pair c d = (eqb c 123 && eqb d 123) || (eqb c 125 && eqb d 125)
+
+abbrev pub unescape : Option ℕ → List ℕ → List (ℕ × Bool)
+unescape None [] = []
+unescape (Some c) [] = [ (c, false) ]
+unescape None (x ∷ r) = unescape (Some x) r
+unescape (Some c) (x ∷ r) = cond (pair c x) ((c, true) ∷ unescape None r) ((c, false) ∷ unescape (Some x) r)
+
+-- Names between braces. The state is the name read so far, inside braces. A name may not be empty or be `*` alone,
+-- and it ends at a `}` that isn't escaped; after its first byte it may not have `*` or `/`. A `}` outside braces has to
+-- be escaped.
+abbrev pub lex : Option (List ℕ) → List parse-Token → List (ℕ × Bool) → Result (List parse-Token) error-InsertError
+lex None acc [] = Ok acc
+lex (Some _) acc [] = Err InvalidParam
+lex None acc (x ∷ r) =
+    cond (eqb x.0 125 && not x.1) (Err InvalidParam)
+      (cond (eqb x.0 123 && not x.1) (lex (Some []) acc r) (lex None (acc ++ [ Byte x.0 ]) r))
+lex (Some []) acc (x ∷ r) = cond (eqb x.0 125) (Err InvalidParam) (lex (Some [ x.0 ]) acc r)
+lex (Some (n ∷ ns)) acc (x ∷ r) =
+    cond (eqb x.0 125)
+      (cond x.1 (lex (Some ((n ∷ ns) ++ [ x.0 ])) acc r)
+        (cond (eqb n 42 && eqb (length ns) 0) (Err InvalidParam) (lex None (acc ++ [ Wild (n ∷ ns) ]) r)))
+      (cond (eqb x.0 42 || eqb x.0 47) (Err InvalidParam) (lex (Some ((n ∷ ns) ++ [ x.0 ])) acc r))
+
+abbrev pub lit : List ℕ → List parse-Part
+lit s = cond (eqb (length s) 0) [] [ Static s ]
+
+abbrev pub star : List ℕ → Bool
+star n = ltb 0 (length n) && eqb (get_or n 0 0) 42
+
+-- The parts: static bytes; a parameter with the bytes after it up to and including the next `/`, where no other
+-- parameter may stand; a catch-all, after which nothing may stand.
+abbrev pub build : parse-Mode → List parse-Part → List parse-Token → Result (List parse-Part) error-InsertError
+build (Lit s) acc [] = Ok (acc ++ lit s)
+build (Suf n s) acc [] = Ok (acc ++ [ Param n s ])
+build (Lit s) acc (Byte b ∷ r) = build (Lit (s ++ [ b ])) acc r
+build (Lit s) acc (Wild n ∷ r) =
+    cond (star n)
+      (cond (eqb (length r) 0) (Ok ((acc ++ lit s) ++ [ CatchAll (drop 1 n) ])) (Err InvalidCatchAll))
+      (build (Suf n []) (acc ++ lit s) r)
+build (Suf n s) acc (Byte b ∷ r) =
+    cond (eqb b 47) (build (Lit []) (acc ++ [ Param n (s ++ [ b ]) ]) r) (build (Suf n (s ++ [ b ])) acc r)
+build (Suf n s) acc (Wild _ ∷ r) = Err InvalidParamSegment
+
+abbrev pub parse : List ℕ → Result (List parse-Part) error-InsertError
+parse route = elim (lex None [] (unescape None route)) [
+  | Ok tokens ↦ build (Lit []) [] tokens
+  | Err e ↦ Err e
+  ]
+
+-- ---- When a path matches a route
+
+-- The bytes up to and including the first `/`, or all of them
+abbrev pub seg : List ℕ → List ℕ
+seg [] = []
+seg (x ∷ r) = x ∷ cond (eqb x 47) [] (seg r)
+
+abbrev pub has_slash : List ℕ → Bool
+has_slash [] = false
+has_slash (x ∷ r) = eqb x 47 || has_slash r
+
+abbrev pub same : List ℕ → List ℕ → Bool
+same [] [] = true
+same [] (_ ∷ _) = false
+same (_ ∷ _) [] = false
+same (x ∷ xs) (y ∷ ys) = eqb x y && same xs ys
+
+-- `starts needle list`: the list begins with the needle.
+abbrev pub starts : List ℕ → List ℕ → Bool
+starts [] _ = true
+starts (_ ∷ _) [] = false
+starts (n ∷ ns) (x ∷ xs) = eqb n x && starts ns xs
+
+abbrev pub ends : List ℕ → List ℕ → Bool
+ends s suffix = leb (length suffix) (length s) && same (drop (length s - length suffix) s) suffix
+
+-- A parameter with this suffix takes the rest's first segment: the segment ends with the suffix and is longer, so
+-- the value isn't empty; a parameter at the end of the route, with an empty suffix, takes a rest without `/`.
+abbrev pub fits : List ℕ → List ℕ → Bool
+fits suffix rest =
+    ltb (length suffix) (length (seg rest)) && ends (seg rest) suffix && (ltb 0 (length suffix) || not (has_slash rest))
+
+-- A parameter: its name, and where its value starts and ends in the path
+abbrev pub Found : Type 0
+Found = List ℕ × ℕ × ℕ
+
+abbrev pub cons_found : Found → Option (List Found) → Option (List Found)
+cons_found _ None = None
+cons_found x (Some l) = Some (x ∷ l)
+
+-- The parameters if the rest of the path, which starts at `at`, matches the parts. A catch-all takes all that is
+-- left, which may not be empty, and no part may follow it.
+abbrev pub matches : List parse-Part → ℕ → List ℕ → Option (List Found)
+matches [] _ rest = cond (eqb (length rest) 0) (Some []) None
+matches (Static s ∷ ps) at rest = cond (starts s rest) (matches ps (at + length s) (drop (length s) rest)) None
+matches (Param n suffix ∷ ps) at rest =
+    cond (fits suffix rest)
+      (cons_found (n, at, at + (length (seg rest) - length suffix))
+        (matches ps (at + length (seg rest)) (drop (length (seg rest)) rest)))
+      None
+matches (CatchAll n ∷ ps) at rest =
+    cond (ltb 0 (length rest)) (cons_found (n, at, at + length rest) (matches ps (at + length rest) [])) None
+
+-- A route as tokens: each static byte, a parameter with its suffix, a catch-all
+abbrev pub bytes : List ℕ → List trie-Tok
+bytes [] = []
+bytes (b ∷ bs) = One b ∷ bytes bs
+
+abbrev pub toks : List parse-Part → List trie-Tok
+toks [] = []
+toks (Static s ∷ ps) = bytes s ++ toks ps
+toks (Param _ s ∷ ps) = Seg s ∷ toks ps
+toks (CatchAll _ ∷ ps) = Rest ∷ toks ps
+
+-- `blocks other route rest`: the router never tries `route` for this path. Up to a parameter the two routes have the
+-- same tokens, and there `other` has a longer suffix that fits: the router takes the longest suffix that fits and
+-- doesn't come back for a shorter one.
+abbrev pub blocks : List trie-Tok → List trie-Tok → List ℕ → Bool
+blocks (One a ∷ os) (One b ∷ rs) (c ∷ rest) = eqb a b && eqb a c && blocks os rs rest
+blocks (Seg sa ∷ os) (Seg sb ∷ rs) rest =
+    (ltb (length sb) (length sa) && fits sa rest)
+      || (same sa sb && fits sb rest && blocks os rs (drop (length (seg rest)) rest))
+blocks _ _ _ = false
+
+abbrev pub blocked : List (List parse-Part) → List parse-Part → List ℕ → Bool
+blocked [] _ _ = false
+blocked (o ∷ os) r path = blocks (toks o) (toks r) path || blocked os r path
+
+-- ---- Which route wins
+
+-- At the first token where two routes differ, a byte comes before a parameter, a parameter before a catch-all, and
+-- a smaller byte first. Two routes that the router may pick never differ first at two parameters: the longer suffix
+-- that fits blocks the shorter one.
+abbrev pub tless : trie-Tok → trie-Tok → Bool
+tless (One a) (One b) = ltb a b
+tless (One _) (Seg _) = true
+tless (One _) Rest = true
+tless (Seg _) Rest = true
+tless _ _ = false
+
+abbrev pub same_tok : trie-Tok → trie-Tok → Bool
+same_tok (One a) (One b) = eqb a b
+same_tok (Seg s) (Seg t) = same s t
+same_tok Rest Rest = true
+same_tok _ _ = false
+
+abbrev pub before : List trie-Tok → List trie-Tok → Bool
+before [] [] = false
+before [] (_ ∷ _) = true
+before (_ ∷ _) [] = false
+before (x ∷ xs) (y ∷ ys) = tless x y || (same_tok x y && before xs ys)
+
+-- The best so far: the route's place in the list, its parameters, and its tokens
+abbrev pub Best : Type 0
+Best = ℕ × List Found × List trie-Tok
+
+abbrev pub better : Best → Option Best → Option Best
+better b None = Some b
+better b (Some c) = cond (before b.2 c.2) (Some b) (Some c)
+
+-- The routes that match and aren't blocked, the first route among those that comes first in the order
+abbrev pub pick : List (List parse-Part) → List (List parse-Part) → ℕ → List ℕ → Option Best → Option Best
+pick _ [] _ _ best = best
+pick all (r ∷ rs) i path best =
+    pick all rs (i + 1) path (elim (matches r 0 path) [
+      | None ↦ best
+      | Some found ↦ cond (blocked all r path) best (better (i, found, toks r) best)
+      ])
+
+abbrev pub winner : List (List parse-Part) → List ℕ → Option Best
+winner routes path = pick routes routes 0 path None
+
+-- ---- When two routes conflict
+
+-- A route as one list: its bytes, 256 for a parameter, 257 for a catch-all
+abbrev pub flat : List parse-Part → List ℕ
+flat [] = []
+flat (Static s ∷ ps) = s ++ flat ps
+flat (Param _ suffix ∷ ps) = (256 ∷ suffix) ++ flat ps
+flat (CatchAll _ ∷ ps) = 257 ∷ flat ps
+
+-- The bytes up to the first `/`
+abbrev pub upto : List ℕ → List ℕ
+upto [] = []
+upto (x ∷ r) = cond (eqb x 47) [] (x ∷ upto r)
+
+-- A segment's bytes before its parameter, the parameter's kind (256, 257, or 0 if there is none), and what follows
+abbrev pub lead : List ℕ → List ℕ
+lead [] = []
+lead (x ∷ r) = cond (leb 256 x) [] (x ∷ lead r)
+
+abbrev pub kind : List ℕ → ℕ
+kind [] = 0
+kind (x ∷ r) = cond (leb 256 x) x (kind r)
+
+abbrev pub after : List ℕ → List ℕ
+after [] = []
+after (x ∷ r) = cond (leb 256 x) r (after r)
+
+abbrev pub prefixed : List ℕ → Bool
+prefixed s = ltb 0 (length (lead s))
+
+abbrev pub suffixed : List ℕ → Bool
+suffixed s = eqb (kind s) 256 && ltb 0 (length (after s))
+
+-- Two different segments with a parameter each clash if, with the same prefix, one is a parameter and the other a
+-- catch-all, or if one has a prefix and the other a suffix.
+abbrev pub clash : List ℕ → List ℕ → Bool
+clash x y =
+    not (same x y) && ltb 0 (kind x) && ltb 0 (kind y)
+      && ((same (lead x) (lead y) && not (eqb (kind x) (kind y))) || (prefixed x && suffixed y) || (suffixed x && prefixed y))
+
+-- Two flat routes, read together up to the first segment where they differ; `pre` is the part of the segment that they
+-- share. The same route, with other names, conflicts.
+abbrev pub walk : List ℕ → List ℕ → List ℕ → Bool
+walk _ [] [] = true
+walk pre [] (y ∷ ys) = clash pre (pre ++ upto (y ∷ ys))
+walk pre (x ∷ xs) [] = clash (pre ++ upto (x ∷ xs)) pre
+walk pre (x ∷ xs) (y ∷ ys) =
+    cond (eqb x y) (cond (eqb x 47) (walk [] xs ys) (walk (pre ++ [ x ]) xs ys))
+      (clash (pre ++ upto (x ∷ xs)) (pre ++ upto (y ∷ ys)))
+
+abbrev pub conflicts : List parse-Part → List parse-Part → Bool
+conflicts a b = walk [] (flat a) (flat b)
+
+-- The place of the first route that conflicts
+abbrev pub first_conflict : List (List parse-Part) → List parse-Part → ℕ → Option ℕ
+first_conflict [] _ _ = None
+first_conflict (o ∷ os) r i = cond (conflicts o r) (Some i) (first_conflict os r (i + 1))
+
+-- ---- Removing a route
+
+-- The same parts, with the same names
+abbrev pub same_part : parse-Part → parse-Part → Bool
+same_part (Static a) (Static b) = same a b
+same_part (Param n s) (Param m t) = same n m && same s t
+same_part (CatchAll n) (CatchAll m) = same n m
+same_part _ _ = false
+
+abbrev pub same_parts : List parse-Part → List parse-Part → Bool
+same_parts [] [] = true
+same_parts (a ∷ ra) (b ∷ rb) = same_part a b && same_parts ra rb
+same_parts _ _ = false
+
+abbrev pub position : List (List parse-Part) → List parse-Part → ℕ → Option ℕ
+position [] _ _ = None
+position (o ∷ os) r i = cond (same_parts o r) (Some i) (position os r (i + 1))
+
+-- The place of the route to remove: it is written as it was inserted, with the same names.
+abbrev pub removal : List (List parse-Part) → List ℕ → Option ℕ
+removal routes route = elim (parse route) [
+  | Err _ ↦ None
+  | Ok parts ↦ position routes parts 0
+  ]
+
+-- Where the value of the first parameter with this name starts and ends
+-- ---- The parameters of a match, as callers see them
+
+-- The parameters that a route finds in a path, or none if it doesn't match
+abbrev pub found_of : Option (List Found) → List Found
+found_of None = []
+found_of (Some found) = found
+
+abbrev pub found_in : List parse-Part → List ℕ → List Found
+found_in route path = found_of (matches route 0 path)
+
+-- Each name with the bytes of its value in the path
+abbrev pub with_values : List ℕ → List Found → List (List ℕ × List ℕ)
+with_values _ [] = []
+with_values path (f ∷ fs) = (f.0, between path f.1 f.2) ∷ with_values path fs
+
+-- An iterator over a list yields its items in order, and then nothing.
+abbrev pub Pops {ℓ} : {A : Type 0} → (A → List ℕ × List ℕ) → List (List ℕ × List ℕ) → Option A
+    → List (List ℕ × List ℕ) → Type ℓ
+Pops _ [] item after = Lift {0, ℓ} ((item ≡ None) × (after ≡ []))
+Pops {A = A} view (x ∷ xs) item after = Lift {0, ℓ} (((a : A) × (item ≡ Some a) × (view a ≡ x)) × (after ≡ xs))
+
+pub record Seen : Type 0 where
+  pub path : List ℕ
+  pub found : List Found
+
+-- The number of parameters and catch-alls
+abbrev pub width : List parse-Part → ℕ
+width [] = 0
+width (Static _ ∷ ps) = width ps
+width (Param _ _ ∷ ps) = width ps + 1
+width (CatchAll _ ∷ ps) = width ps + 1
+
+-- Where the first parameter with this name starts and ends, read along the route without checking it; on a route
+-- that matches it is `lookup` of what `matches` finds.
+abbrev pub seek : List parse-Part → ℕ → List ℕ → List ℕ → Option (ℕ × ℕ)
+seek [] _ _ _ = None
+seek (Static s ∷ ps) at rest key = seek ps (at + min (length s) (length rest)) (drop (min (length s) (length rest)) rest) key
+seek (Param n suffix ∷ ps) at rest key =
+    cond (same n key) (Some (at, at + (length (seg rest) - length suffix)))
+      (seek ps (at + length (seg rest)) (drop (length (seg rest)) rest) key)
+seek (CatchAll n ∷ ps) at rest key =
+    cond (same n key) (Some (at, at + length rest)) (seek ps (at + length rest) (drop (length rest) rest) key)
+
+-- Each value starts and ends inside a path of this length, and doesn't end before it starts.
+abbrev pub Inside : ℕ → List Found → Type 0
+Inside _ [] = ⊤
+Inside n (f ∷ fs) = (f.1 ≤ f.2) × (f.2 ≤ n) × Inside n fs
+
+abbrev pub lookup : List Found → List ℕ → Option (ℕ × ℕ)
+lookup [] _ = None
+lookup (x ∷ xs) key = cond (same x.0 key) (Some (x.1, x.2)) (lookup xs key)
+
+-- ---- Inserting the routes of another router
+
+-- A router as its routes' parts, their texts and their values
+abbrev pub State : Type 0 → Type 0
+State V = List (List parse-Part) × List (List ℕ) × List V
+
+-- What `insert` does: the new state, and the error if the route isn't inserted
+abbrev pub add : {V : Type 0} → State V → List ℕ → V → State V × Option error-InsertError
+add s route value = elim (parse route) [
+  | Err e ↦ (s, Some e)
+  | Ok parts ↦ elim (first_conflict s.0 parts 0) [
+      | Some j ↦ (s, Some (Conflict (get_or s.1 j [])))
+      | None ↦ ((s.0 ++ [ parts ], s.1 ++ [ route ], s.2 ++ [ value ]), None)
+      ]
+  ]
+
+abbrev pub errors_of : Option error-InsertError → List error-InsertError
+errors_of None = []
+errors_of (Some e) = [ e ]
+
+abbrev pub merging : {V : Type 0} → State V → List (List ℕ) → List V → List error-InsertError
+    → State V × List error-InsertError
+merging s [] _ errors = (s, errors)
+merging s (_ ∷ _) [] errors = (s, errors)
+merging s (t ∷ ts) (v ∷ vs) errors = merging (add s t v).0 ts vs (errors ++ errors_of (add s t v).1)
+
+-- ---- The tree, which isn't part of the definition
+
+-- A level of the tree has keys, the routes' tokens, each with the place of its route. `search` gives the key that the
+-- definition picks among them; proofs/Search.antt proves it.
+
+abbrev pub tm : List trie-Tok → List ℕ → Bool
+tm [] rest = eqb (length rest) 0
+tm (One _ ∷ _) [] = false
+tm (One b ∷ ts) (c ∷ rest) = eqb b c && tm ts rest
+tm (Seg s ∷ ts) rest = fits s rest && tm ts (drop (length (seg rest)) rest)
+tm (Rest ∷ ts) rest = ltb 0 (length rest) && tm ts []
+
+abbrev pub same_toks : List trie-Tok → List trie-Tok → Bool
+same_toks [] [] = true
+same_toks [] (_ ∷ _) = false
+same_toks (_ ∷ _) [] = false
+same_toks (x ∷ xs) (y ∷ ys) = same_tok x y && same_toks xs ys
+
+abbrev pub or_else : Option ℕ → Option ℕ → Option ℕ
+or_else (Some i) _ = Some i
+or_else None o = o
+
+abbrev pub first_index : List (List parse-Part) → List trie-Tok → ℕ → Option ℕ
+first_index [] _ _ = None
+first_index (r ∷ rs) t i = cond (same_toks t (toks r)) (Some i) (first_index rs t (i + 1))
+
+abbrev pub find : trie-Level → List trie-Tok → Option ℕ
+find Empty _ = None
+find (End i _) [] = Some i
+find (End _ l) (x ∷ t) = find l (x ∷ t)
+find (Edge _ _ l) [] = find l []
+find (Edge y c l) (x ∷ t) = cond (same_tok y x) (find c t) (find l (x ∷ t))
+
+abbrev pub end_of : trie-Level → Option ℕ
+end_of Empty = None
+end_of (End i _) = Some i
+end_of (Edge _ _ l) = end_of l
+
+abbrev pub catch : trie-Level → Option ℕ
+catch Empty = None
+catch (End _ l) = catch l
+catch (Edge (One _) _ l) = catch l
+catch (Edge (Seg _) _ l) = catch l
+catch (Edge Rest c _) = end_of c
+
+abbrev pub search : trie-Level → List ℕ → Option ℕ
+search Empty _ = None
+search (End i l) rest = cond (eqb (length rest) 0) (Some i) (search l rest)
+search (Edge (One _) _ l) [] = search l []
+search (Edge (One b) c l) (x ∷ rest) =
+    cond (eqb b x) (or_else (search c rest) (search l (x ∷ rest))) (search l (x ∷ rest))
+search (Edge (Seg s) c l) rest =
+    cond (fits s rest) (or_else (search c (drop (length (seg rest)) rest)) (catch l)) (search l rest)
+search (Edge Rest c l) rest = cond (ltb 0 (length rest)) (or_else (end_of c) (search l rest)) (search l rest)
+
+abbrev pub chain : List trie-Tok → ℕ → trie-Level
+chain [] i = End i Empty
+chain (x ∷ t) i = Edge x (chain t i) Empty
+
+abbrev pub goes_before : trie-Tok → trie-Tok → Bool
+goes_before (Seg s) (Seg t) = ltb (length t) (length s)
+goes_before (One _) (Seg _) = true
+goes_before (One _) Rest = true
+goes_before (Seg _) Rest = true
+goes_before _ _ = false
+
+abbrev pub ins : trie-Level → List trie-Tok → ℕ → trie-Level
+ins Empty t i = chain t i
+ins (End j l) [] _ = End j l
+ins (End j l) (x ∷ t) i = End j (ins l (x ∷ t) i)
+ins (Edge y c l) [] i = Edge y c (ins l [] i)
+ins (Edge y c l) (x ∷ t) i =
+    cond (same_tok y x) (Edge y (ins c t i) l)
+      (cond (goes_before x y) (Edge x (chain t i) (Edge y c l)) (Edge y c (ins l (x ∷ t) i)))
+
+abbrev pub grow : trie-Level → List (List parse-Part) → ℕ → trie-Level
+grow l [] _ = l
+grow l (r ∷ rs) k = grow (ins l (toks r) k) rs (k + 1)
+
+abbrev pub in_order : trie-Tok → trie-Tok → Bool
+in_order (One _) _ = true
+in_order (Seg _) (One _) = false
+in_order (Seg s) (Seg t) = leb (length t) (length s)
+in_order (Seg _) Rest = true
+in_order Rest Rest = true
+in_order Rest (One _) = false
+in_order Rest (Seg _) = false
+
+abbrev pub ok_after : trie-Tok → trie-Level → Bool
+ok_after _ Empty = true
+ok_after x (End _ l) = ok_after x l
+ok_after x (Edge y _ l) = in_order x y && not (same_tok x y) && ok_after x l
+
+abbrev pub has_key : trie-Level → Bool
+has_key Empty = false
+has_key (End _ _) = true
+has_key (Edge _ c l) = has_key c || has_key l
+
+abbrev pub good : trie-Level → Bool
+good Empty = true
+good (End _ l) = good l
+good (Edge x c l) = good c && has_key c && ok_after x l && good l
+
+abbrev pub is_some : {A : Type 0} → Option A → Bool
+is_some None = false
+is_some (Some _) = true
+
+-- The router's tree: it is good, and its keys are the first place of each route's tokens.
+abbrev pub Rep : trie-Level → List (List parse-Part) → Type 0
+Rep l routes = (good l ≡ true) × ((u : List trie-Tok) → find l u ≡ first_index routes u 0)

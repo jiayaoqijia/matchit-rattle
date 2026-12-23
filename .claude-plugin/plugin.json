@@ -1,0 +1,12 @@
+{
+  "name": "matchit-rattle",
+  "version": "0.1.0",
+  "description": "Use matchit-rattle, a proved URL router for Rattle: a path finds the value of exactly the route that the documented priority picks, and insert refuses exactly the documented conflicts.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/matchit-rattle",
+  "repository": "https://github.com/jiayaoqijia/matchit-rattle"
+}

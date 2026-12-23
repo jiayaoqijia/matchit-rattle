@@ -1,0 +1,22 @@
+// Copyright 2026 The matchit-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+/// Why a route can't be inserted
+#[derive(Drop)]
+pub enum InsertError {
+    /// The route conflicts with one that is there, by the rules of `specs.conflicts`; `with` is that route.
+    Conflict { with: String },
+    /// A segment has two parameters, as in `/{foo}{bar}`.
+    InvalidParamSegment,
+    /// A parameter has no name or no closing brace, a name has `*` or `/`, or a `}` stands alone.
+    InvalidParam,
+    /// A catch-all parameter isn't at the end of the route.
+    InvalidCatchAll,
+}
+
+/// No route matches the path.
+#[derive(Clone, Copy, Drop, PartialEq)]
+pub enum MatchError {
+    /// No route matches the path.
+    NotFound,
+}

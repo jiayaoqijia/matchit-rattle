@@ -1,0 +1,15 @@
+{
+  "name": "matchit-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use matchit-rattle, a proved URL router for Rattle: a path finds the value of exactly the route that the documented priority picks, and insert refuses exactly the documented conflicts.",
+  "plugins": [
+    {
+      "name": "matchit-rattle",
+      "source": "./",
+      "description": "Use matchit-rattle, a proved URL router for Rattle: a path finds the value of exactly the route that the documented priority picks, and insert refuses exactly the documented conflicts."
+    }
+  ]
+}

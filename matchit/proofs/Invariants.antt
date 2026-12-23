@@ -1,0 +1,122 @@
+-- Copyright 2026 The matchit-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Bool, List, Option, length, ℕ, ◌+◌
+from RattleOwnership.References use MutValue, RefValue
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.matchit.types use error-InsertError, parse-Mode, parse-Part, parse-Token, trie-Tok, trie-Level, Empty, End, Edge
+from Rattle.matchit.crate.given {𝓁} use router-Router-is_parametric-goal, router-impl-Router-V-merge_from-size-type
+from Rattle.std.contracts use string-String-read-Hidden
+
+abbrev pub parse-unescape-size : Option ℕ → RefValue (List ℕ) → List (ℕ × Bool) → ℕ
+parse-unescape-size _ rest _ = length rest.now
+
+abbrev pub parse-lex-size : Option (List ℕ) → List parse-Token → RefValue (List (ℕ × Bool)) → ℕ
+parse-lex-size _ _ rest = length rest.now
+
+abbrev pub parse-build-size : parse-Mode → List parse-Part → RefValue (List parse-Token) → ℕ
+parse-build-size _ _ rest = length rest.now
+
+abbrev pub matching-seg_len-size : RefValue (List ℕ) → ℕ
+matching-seg_len-size rest = length rest.now
+
+abbrev pub matching-has_slash-size : RefValue (List ℕ) → ℕ
+matching-has_slash-size rest = length rest.now
+
+abbrev pub matching-same-size : RefValue (List ℕ) → RefValue (List ℕ) → ℕ
+matching-same-size a _ = length a.now
+
+abbrev pub matching-same_wide-size : RefValue (List ℕ) → RefValue (List ℕ) → ℕ
+matching-same_wide-size a _ = length a.now
+
+abbrev pub matching-starts-size : RefValue (List ℕ) → RefValue (List ℕ) → ℕ
+matching-starts-size n _ = length n.now
+
+abbrev pub matching-matches-size : RefValue (List parse-Part) → ℕ → RefValue (List ℕ) → ℕ
+matching-matches-size parts _ _ = length parts.now
+
+abbrev pub matching-widen-size : List ℕ → RefValue (List ℕ) → ℕ
+matching-widen-size _ s = length s.now
+
+abbrev pub matching-flat-size : List ℕ → RefValue (List parse-Part) → ℕ
+matching-flat-size _ parts = length parts.now
+
+abbrev pub matching-upto-size : List ℕ → RefValue (List ℕ) → ℕ
+matching-upto-size _ r = length r.now
+
+abbrev pub matching-lead_len-size : RefValue (List ℕ) → ℕ
+matching-lead_len-size r = length r.now
+
+abbrev pub matching-kind-size : RefValue (List ℕ) → ℕ
+matching-kind-size r = length r.now
+
+abbrev pub matching-after_len-size : RefValue (List ℕ) → ℕ
+matching-after_len-size r = length r.now
+
+abbrev pub matching-same_lead-size : RefValue (List ℕ) → RefValue (List ℕ) → ℕ
+matching-same_lead-size x _ = length x.now
+
+abbrev pub matching-walk-size : List ℕ → RefValue (List ℕ) → RefValue (List ℕ) → ℕ
+matching-walk-size _ a _ = length a.now
+
+abbrev pub matching-first_conflict-size : RefValue (List (List parse-Part)) → RefValue (List parse-Part) → ℕ → ℕ
+matching-first_conflict-size all _ _ = length all.now
+
+abbrev pub matching-same_parts-size : RefValue (List parse-Part) → RefValue (List parse-Part) → ℕ
+matching-same_parts-size a _ = length a.now
+
+abbrev pub matching-position-size : RefValue (List (List parse-Part)) → RefValue (List parse-Part) → ℕ → ℕ
+matching-position-size all _ _ = length all.now
+
+-- The size of a level of the tree
+abbrev pub lsize : trie-Level → ℕ
+lsize Empty = 0
+lsize (End _ l) = lsize l + 1
+lsize (Edge _ c l) = lsize c + lsize l + 1
+
+abbrev pub trie-Level-impl-Drop-drop-size : trie-Level → ℕ
+trie-Level-impl-Drop-drop-size = lsize
+
+abbrev pub trie-bytes_into-size : List trie-Tok → RefValue (List ℕ) → ℕ
+trie-bytes_into-size _ s = length s.now
+
+abbrev pub trie-toks_into-size : List trie-Tok → RefValue (List parse-Part) → ℕ
+trie-toks_into-size _ parts = length parts.now
+
+abbrev pub trie-chain-size : RefValue (List trie-Tok) → ℕ → ℕ
+trie-chain-size t _ = length t.now
+
+abbrev pub trie-ins-size : trie-Level → RefValue (List trie-Tok) → ℕ → ℕ
+trie-ins-size level _ _ = lsize level
+
+abbrev pub trie-grow-size : trie-Level → RefValue (List (List parse-Part)) → ℕ → ℕ
+trie-grow-size _ routes _ = length routes.now
+
+abbrev pub trie-end_of-size : RefValue trie-Level → ℕ
+trie-end_of-size level = lsize level.now
+
+abbrev pub trie-catch-size : RefValue trie-Level → ℕ
+trie-catch-size level = lsize level.now
+
+abbrev pub trie-search-size : RefValue trie-Level → RefValue (List ℕ) → ℕ
+trie-search-size level _ = lsize level.now
+
+abbrev pub params-width-size : RefValue (List parse-Part) → ℕ
+params-width-size parts = length parts.now
+
+abbrev pub params-next_param-size : RefValue (List parse-Part) → ℕ → RefValue (List ℕ) → RefValue (List ℕ) → ℕ
+params-next_param-size parts _ _ _ = length parts.now
+
+abbrev pub params-seek-size : RefValue (List parse-Part) → ℕ → RefValue (List ℕ) → RefValue (List ℕ) → ℕ
+params-seek-size parts _ _ _ = length parts.now
+
+pub router-Router-is_parametric :
+    ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → router-Router-is_parametric-goal
+router-Router-is_parametric _ _ _ _ _ = (λ it. record { lower = record { aligned = grind (auto, it.lower.aligned) } },
+    λ it. record { lower = record { aligned = grind (auto, it.lower.aligned) } })
+
+abbrev pub router-impl-Router-V-merge_from-size : router-impl-Router-V-merge_from-size-type
+router-impl-Router-V-merge_from-size _ _ _ texts _ _ = length texts.now

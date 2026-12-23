@@ -1,0 +1,28 @@
+-- Copyright 2026 The matchit-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a router with one static route does.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, eqb, false, length, true, ℕ, refl, ◌&&◌, ◌∷◌, ◌≡◌
+from native.List use drop
+from std.List use append-nil
+from Rattle.matchit.specs use blocks, bytes, pick, same, starts, toks, winner
+from Rattle.matchit.types use Static
+
+-- A path that starts with a static part and has nothing after it is that part.
+pub same-starts : (s p : List ℕ) → (starts s p && eqb (length (drop (length s) p)) 0) ≡ same s p
+same-starts [] [] = refl
+same-starts [] (_ ∷ _) = grind
+same-starts (_ ∷ _) [] = refl
+same-starts (x ∷ xs) (y ∷ ys) = grind (same-starts xs ys)
+
+-- A static route doesn't block itself.
+pub blocks-bytes : (s p : List ℕ) → blocks (bytes s) (bytes s) p ≡ false
+blocks-bytes [] _ = refl
+blocks-bytes (_ ∷ _) [] = refl
+blocks-bytes (b ∷ bs) (c ∷ r) = grind (blocks-bytes bs r)
+
+-- With one static route, a path finds it exactly when it is the same, and has no parameters.
+pub winner-static : (s path : List ℕ) → winner [ [ Static s ] ] path ≡ cond (same s path) (Some (0, [], toks [ Static s ])) None
+winner-static s path = grind (same-starts s path, append-nil, blocks-bytes s path)

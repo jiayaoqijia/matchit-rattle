@@ -1,0 +1,333 @@
+-- Copyright 2026 The matchit-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `ins` adds one key, keeps the first index of a key that is there, and keeps a level good; `grow` builds the level
+-- of a list of routes, whose keys are the first index of each route's tokens.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, not, refl, true, ℕ, ⊤, ◌&&◌,
+    ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use drop, get_elem?, get_or, take
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.matchit.types use parse-Part, Static, Param, CatchAll, trie-Tok, One, Seg, Rest, trie-Level, Empty, End, Edge
+from Rattle.matchit.specs use
+    seg, has_slash, same, starts, ends, fits, Found, cons_found, matches, bytes, toks, blocks, blocked, tless,
+    same_tok, before, Best, better, pick, winner, tm, same_toks, or_else, first_index, find, end_of, catch, search,
+    chain, goes_before, ins, grow, in_order, ok_after, has_key, good, is_some, Rep
+from Rattle.matchit.crate.proofs.Basics use
+    same-refl, same-eq, same_tok-refl, same_tok-eq, same_toks-refl, same_toks-eq, tless-irrefl, before-irrefl,
+    before-asym, tm-nil, blocks-nil, end_of-find, search-nil, catch-find, after-keys
+
+
+cond-t : {A : Type 0} (b : Bool) (x y : A) → b ≡ true → cond b x y ≡ x
+cond-t true _ _ _ = refl
+cond-t false _ _ h = absurd (grind h)
+
+cond-f : {A : Type 0} (b : Bool) (x y : A) → b ≡ false → cond b x y ≡ y
+cond-f true _ _ h = absurd (grind h)
+cond-f false _ _ _ = refl
+
+pub same-sym : (a b : List ℕ) → same a b ≡ same b a
+same-sym [] [] = refl
+same-sym [] (_ ∷ _) = refl
+same-sym (_ ∷ _) [] = refl
+same-sym (x ∷ xs) (y ∷ ys) = grind (same-sym xs ys)
+
+pub same_tok-sym : (x y : trie-Tok) → same_tok x y ≡ same_tok y x
+same_tok-sym (One a) (One b) = grind
+same_tok-sym (One _) (Seg _) = refl
+same_tok-sym (One _) Rest = refl
+same_tok-sym (Seg _) (One _) = refl
+same_tok-sym (Seg s) (Seg t) = same-sym s t
+same_tok-sym (Seg _) Rest = refl
+same_tok-sym Rest (One _) = refl
+same_tok-sym Rest (Seg _) = refl
+same_tok-sym Rest Rest = refl
+
+none-of : (o : Option ℕ) → is_some o ≡ false → o ≡ None
+none-of None _ = refl
+none-of (Some _) h = absurd (grind h)
+
+-- ---- The order of edges
+
+gb-order : (x y : trie-Tok) → goes_before x y ≡ true
+    → (in_order x y ≡ true) × (in_order y x ≡ false) × (same_tok x y ≡ false)
+gb-order (One _) (One _) h = absurd (grind h)
+gb-order (One _) (Seg _) _ = (refl, refl, refl)
+gb-order (One _) Rest _ = (refl, refl, refl)
+gb-order (Seg _) (One _) h = absurd (grind h)
+gb-order (Seg s) (Seg t) h = (grind h, grind h, go (same s t) refl)
+  where
+    go : (k : Bool) → same s t ≡ k → same_tok (Seg s) (Seg t) ≡ false
+    go true e = absurd (grind (h, ap length (same-eq s t e)))
+    go false e = e
+gb-order (Seg _) Rest _ = (refl, refl, refl)
+gb-order Rest (One _) h = absurd (grind h)
+gb-order Rest (Seg _) h = absurd (grind h)
+gb-order Rest Rest h = absurd (grind h)
+
+not-gb-order : (x y : trie-Tok) → same_tok y x ≡ false → goes_before x y ≡ false → in_order y x ≡ true
+not-gb-order (One _) (One _) _ _ = refl
+not-gb-order (One _) (Seg _) _ h = absurd (grind h)
+not-gb-order (One _) Rest _ h = absurd (grind h)
+not-gb-order (Seg _) (One _) _ _ = refl
+not-gb-order (Seg s) (Seg t) _ h = grind h
+not-gb-order (Seg _) Rest _ h = absurd (grind h)
+not-gb-order Rest (One _) _ _ = refl
+not-gb-order Rest (Seg _) _ _ = refl
+not-gb-order Rest Rest e _ = absurd (grind e)
+
+-- Lists that are the same have the same length.
+same-length : (a b : List ℕ) → same a b ≡ true → length a ≡ length b
+same-length a b h = ap length (same-eq a b h)
+
+order-trans : (x y z : trie-Tok) → goes_before x y ≡ true → in_order y z ≡ true → same_tok y z ≡ false
+    → (in_order x z ≡ true) × (same_tok x z ≡ false)
+order-trans (One _) (Seg _) (One _) _ h _ = absurd (grind h)
+order-trans (One _) (Seg _) (Seg _) _ _ _ = (refl, refl)
+order-trans (One _) (Seg _) Rest _ _ _ = (refl, refl)
+order-trans (One _) Rest (One _) _ h _ = absurd (grind h)
+order-trans (One _) Rest (Seg _) _ h _ = absurd (grind h)
+order-trans (One _) Rest Rest _ _ e = absurd (grind e)
+order-trans (One _) (One _) _ g _ _ = absurd (grind g)
+order-trans (Seg _) (One _) _ g _ _ = absurd (grind g)
+order-trans (Seg s) (Seg t) (One _) _ h _ = absurd (grind h)
+order-trans (Seg s) (Seg t) (Seg u) g h _ = go (same s u) refl
+  where
+    go : (k : Bool) → same s u ≡ k → (in_order (Seg s) (Seg u) ≡ true) × (same_tok (Seg s) (Seg u) ≡ false)
+    go true e = absurd (grind (g, h, same-length s u e))
+    go false e = (grind (g, h), e)
+order-trans (Seg _) (Seg _) Rest _ _ _ = (refl, refl)
+order-trans (Seg _) Rest (One _) _ h _ = absurd (grind h)
+order-trans (Seg _) Rest (Seg _) _ h _ = absurd (grind h)
+order-trans (Seg _) Rest Rest _ _ e = absurd (grind e)
+order-trans Rest _ _ g _ _ = absurd (grind g)
+
+ok_after-trans : (x y : trie-Tok) (l : trie-Level) → goes_before x y ≡ true → ok_after y l ≡ true → ok_after x l ≡ true
+ok_after-trans x y Empty _ _ = refl
+ok_after-trans x y (End _ l) g h = ok_after-trans x y l g h
+ok_after-trans x y (Edge z _ l) g h =
+    let step = order-trans x y z g (grind h) (grind h) in
+    grind (step.0, step.1, ok_after-trans x y l g (grind h))
+
+ok_after-chain : (y x : trie-Tok) (t : List trie-Tok) (i : ℕ) → in_order y x ≡ true → same_tok y x ≡ false
+    → ok_after y (chain (x ∷ t) i) ≡ true
+ok_after-chain y x t i a b = grind (a, b)
+
+ok_after-ins : (y : trie-Tok) (l : trie-Level) (t : List trie-Tok) (i : ℕ) → ok_after y l ≡ true
+    → ((x : trie-Tok) (t' : List trie-Tok) → t ≡ x ∷ t' → (in_order y x ≡ true) × (same_tok y x ≡ false))
+    → ok_after y (ins l t i) ≡ true
+ok_after-ins y Empty [] i _ _ = refl
+ok_after-ins y Empty (x ∷ t) i _ h = let o = h x t refl in ok_after-chain y x t i o.0 o.1
+ok_after-ins y (End j l) [] i ok _ = ok
+ok_after-ins y (End j l) (x ∷ t) i ok h = ok_after-ins y l (x ∷ t) i ok h
+ok_after-ins y (Edge z c l) [] i ok h = grind (ok, ok_after-ins y l [] i (grind ok) h)
+ok_after-ins y (Edge z c l) (x ∷ t) i ok h = go (same_tok z x) refl (ok_after-ins y l (x ∷ t) i (grind ok) h)
+  where
+    go : (k : Bool) → same_tok z x ≡ k → ok_after y (ins l (x ∷ t) i) ≡ true
+        → ok_after y (ins (Edge z c l) (x ∷ t) i) ≡ true
+    go true e _ = subst (λ v. ok_after y v ≡ true) (sym (cond-t (same_tok z x) _ _ e)) (grind ok)
+    go false e rec = side (goes_before x z) refl
+      where
+        side : (k : Bool) → goes_before x z ≡ k → ok_after y (ins (Edge z c l) (x ∷ t) i) ≡ true
+        side true g =
+          let o = h x t refl in
+          subst (λ v. ok_after y v ≡ true)
+            (sym (cond-f (same_tok z x) _ _ e ∙ cond-t (goes_before x z) _ _ g))
+            (grind (o.0, o.1, ok))
+        side false g =
+          subst (λ v. ok_after y v ≡ true)
+            (sym (cond-f (same_tok z x) _ _ e ∙ cond-f (goes_before x z) _ _ g))
+            (grind (ok, rec))
+
+-- ---- Keys and goodness of a new chain and of an insert
+
+pub has_key-chain : (t : List trie-Tok) (i : ℕ) → has_key (chain t i) ≡ true
+has_key-chain [] _ = refl
+has_key-chain (_ ∷ t) i = grind (has_key-chain t i)
+
+pub good-chain : (t : List trie-Tok) (i : ℕ) → good (chain t i) ≡ true
+good-chain [] _ = refl
+good-chain (_ ∷ t) i = grind (good-chain t i, has_key-chain t i)
+
+pub has_key-ins : (l : trie-Level) (t : List trie-Tok) (i : ℕ) → has_key (ins l t i) ≡ true
+has_key-ins Empty t i = has_key-chain t i
+has_key-ins (End _ _) [] _ = refl
+has_key-ins (End _ _) (_ ∷ _) _ = refl
+has_key-ins (Edge _ c l) [] i = grind (has_key-ins l [] i)
+has_key-ins (Edge y c l) (x ∷ t) i = go (same_tok y x) refl (has_key-ins c t i) (has_key-ins l (x ∷ t) i)
+  where
+    go : (k : Bool) → same_tok y x ≡ k → has_key (ins c t i) ≡ true → has_key (ins l (x ∷ t) i) ≡ true
+        → has_key (ins (Edge y c l) (x ∷ t) i) ≡ true
+    go true e hc _ = subst (λ v. has_key v ≡ true) (sym (cond-t (same_tok y x) _ _ e)) (grind hc)
+    go false e _ hl = side (goes_before x y) refl
+      where
+        side : (k : Bool) → goes_before x y ≡ k → has_key (ins (Edge y c l) (x ∷ t) i) ≡ true
+        side true g =
+          subst (λ v. has_key v ≡ true) (sym (cond-f (same_tok y x) _ _ e ∙ cond-t (goes_before x y) _ _ g))
+            (grind (has_key-chain t i))
+        side false g =
+          subst (λ v. has_key v ≡ true) (sym (cond-f (same_tok y x) _ _ e ∙ cond-f (goes_before x y) _ _ g))
+            (grind hl)
+
+pub good-ins : (l : trie-Level) (t : List trie-Tok) (i : ℕ) → good l ≡ true → good (ins l t i) ≡ true
+good-ins Empty t i _ = good-chain t i
+good-ins (End j l) [] _ g = g
+good-ins (End j l) (x ∷ t) i g = good-ins l (x ∷ t) i g
+good-ins (Edge y c l) [] i g =
+    grind (g, ok_after-ins y l [] i (grind g) (λ x t' p. absurd (grind p)), good-ins l [] i (grind g))
+good-ins (Edge y c l) (x ∷ t) i g = go (same_tok y x) refl (good-ins c t i (grind g)) (good-ins l (x ∷ t) i (grind g))
+  where
+    go : (k : Bool) → same_tok y x ≡ k → good (ins c t i) ≡ true → good (ins l (x ∷ t) i) ≡ true
+        → good (ins (Edge y c l) (x ∷ t) i) ≡ true
+    go true e gc _ =
+      subst (λ v. good v ≡ true) (sym (cond-t (same_tok y x) _ _ e))
+        (grind (g, gc, has_key-ins c t i))
+    go false e _ gl = side (goes_before x y) refl
+      where
+        side : (k : Bool) → goes_before x y ≡ k → good (ins (Edge y c l) (x ∷ t) i) ≡ true
+        side true gb =
+          let o = gb-order x y gb in
+          subst (λ v. good v ≡ true) (sym (cond-f (same_tok y x) _ _ e ∙ cond-t (goes_before x y) _ _ gb))
+            (grind (g, good-chain t i, has_key-chain t i, o.0, o.2, ok_after-trans x y l gb (grind g)))
+        side false gb =
+          let before-ok : (z : trie-Tok) (t' : List trie-Tok) → x ∷ t ≡ z ∷ t' → (in_order y z ≡ true) × (same_tok y z ≡ false) =
+                λ z t' p.
+                  let zx : x ≡ z = grind p in
+                  subst (λ w. (in_order y w ≡ true) × (same_tok y w ≡ false)) zx (not-gb-order x y e gb, e) in
+          subst (λ v. good v ≡ true) (sym (cond-f (same_tok y x) _ _ e ∙ cond-f (goes_before x y) _ _ gb))
+            (grind (g, ok_after-ins y l (x ∷ t) i (grind g) before-ok, gl))
+
+-- ---- The keys after an insert
+
+pub find-chain : (t u : List trie-Tok) (i : ℕ) → find (chain t i) u ≡ cond (same_toks u t) (Some i) None
+find-chain [] [] i = refl
+find-chain [] (_ ∷ _) i = refl
+find-chain (_ ∷ _) [] i = refl
+find-chain (x ∷ t) (y ∷ u) i = grind (find-chain t u i, same_tok-sym x y)
+
+-- No key of the edges after an edge starts with a token that goes before it.
+absent : (x y : trie-Tok) (l : trie-Level) (v : List trie-Tok) → goes_before x y ≡ true → ok_after y l ≡ true → find l (x ∷ v) ≡ None
+absent x y l v gb ok = none-of _ (go (is_some (find l (x ∷ v))) refl)
+  where
+    go : (k : Bool) → is_some (find l (x ∷ v)) ≡ k → is_some (find l (x ∷ v)) ≡ false
+    go true e = absurd (grind ((after-keys y l x v ok e).0, (gb-order x y gb).1))
+    go false e = e
+
+-- An insert at an edge with the same token, written with one token
+ins-same : (x : trie-Tok) (c l : trie-Level) (t u : List trie-Tok) (i : ℕ)
+    → ((u : List trie-Tok) → find (ins c t i) u ≡ cond (same_toks u t) (or_else (find c t) (Some i)) (find c u))
+    → find (Edge x (ins c t i) l) u ≡ cond (same_toks u (x ∷ t)) (or_else (find (Edge x c l) (x ∷ t)) (Some i))
+        (find (Edge x c l) u)
+ins-same x c l t [] i _ = refl
+ins-same x c l t (z ∷ u) i ih = go (same_tok x z) refl
+  where
+    go : (k : Bool) → same_tok x z ≡ k
+        → find (Edge x (ins c t i) l) (z ∷ u) ≡ cond (same_toks (z ∷ u) (x ∷ t))
+            (or_else (find (Edge x c l) (x ∷ t)) (Some i)) (find (Edge x c l) (z ∷ u))
+    go true e = grind (e, ih u, same_tok-sym x z, same_tok-refl x)
+    go false e = grind (e, same_tok-sym x z)
+
+pub find-ins : (l : trie-Level) (t u : List trie-Tok) (i : ℕ) → good l ≡ true
+    → find (ins l t i) u ≡ cond (same_toks u t) (or_else (find l t) (Some i)) (find l u)
+find-ins Empty t u i _ = find-chain t u i
+find-ins (End j l) [] [] i _ = refl
+find-ins (End j l) [] (_ ∷ _) i _ = refl
+find-ins (End j l) (x ∷ t) [] i _ = refl
+find-ins (End j l) (x ∷ t) (y ∷ u) i g = find-ins l (x ∷ t) (y ∷ u) i g
+find-ins (Edge y c l) [] [] i g = find-ins l [] [] i (grind g)
+find-ins (Edge y c l) [] (z ∷ u) i g = ap (λ w. cond (same_tok y z) (find c u) w) (find-ins l [] (z ∷ u) i (grind g))
+find-ins (Edge y c l) (x ∷ t) u i g =
+    go (same_tok y x) refl (λ v. find-ins c t v i (grind g)) (λ v. find-ins l (x ∷ t) v i (grind g))
+  where
+    go : (k : Bool) → same_tok y x ≡ k
+        → ((v : List trie-Tok) → find (ins c t i) v ≡ cond (same_toks v t) (or_else (find c t) (Some i)) (find c v))
+        → ((v : List trie-Tok) → find (ins l (x ∷ t) i) v
+            ≡ cond (same_toks v (x ∷ t)) (or_else (find l (x ∷ t)) (Some i)) (find l v))
+        → find (ins (Edge y c l) (x ∷ t) i) u ≡ cond (same_toks u (x ∷ t)) (or_else (find (Edge y c l) (x ∷ t)) (Some i))
+            (find (Edge y c l) u)
+    go true e ic _ =
+      let yx : y ≡ x = same_tok-eq y x e in
+      ap (λ v. find v u) (cond-t (same_tok y x) _ _ e) ∙
+        subst (λ w. find (Edge w (ins c t i) l) u ≡ cond (same_toks u (x ∷ t)) (or_else (find (Edge w c l) (x ∷ t)) (Some i))
+            (find (Edge w c l) u)) (sym yx)
+          (ins-same x c l t u i ic)
+    go false e _ il = side (goes_before x y) refl
+      where
+        side : (k : Bool) → goes_before x y ≡ k
+            → find (ins (Edge y c l) (x ∷ t) i) u ≡ cond (same_toks u (x ∷ t))
+                (or_else (find (Edge y c l) (x ∷ t)) (Some i)) (find (Edge y c l) u)
+        side true gb =
+          let ok : ok_after y l ≡ true = grind g in
+          let gone : find (Edge y c l) (x ∷ t) ≡ None = cond-f (same_tok y x) _ _ e ∙ absent x y l t gb ok in
+          ap (λ v. find v u) (cond-f (same_tok y x) _ _ e ∙ cond-t (goes_before x y) _ _ gb) ∙ new u gone
+          where
+            new : (u : List trie-Tok) → find (Edge y c l) (x ∷ t) ≡ None
+                → find (Edge x (chain t i) (Edge y c l)) u ≡ cond (same_toks u (x ∷ t))
+                    (or_else (find (Edge y c l) (x ∷ t)) (Some i)) (find (Edge y c l) u)
+            new [] _ = refl
+            new (z ∷ v) gone = pick (same_tok x z) refl
+              where
+                pick : (k : Bool) → same_tok x z ≡ k
+                    → find (Edge x (chain t i) (Edge y c l)) (z ∷ v) ≡ cond (same_toks (z ∷ v) (x ∷ t))
+                        (or_else (find (Edge y c l) (x ∷ t)) (Some i)) (find (Edge y c l) (z ∷ v))
+                pick true q =
+                  let xz : x ≡ z = same_tok-eq x z q in
+                  let gone' : find (Edge y c l) (z ∷ v) ≡ None =
+                        subst (λ w. find (Edge y c l) (w ∷ v) ≡ None) xz
+                          (cond-f (same_tok y x) _ _ e ∙ absent x y l v gb (grind g)) in
+                  grind (q, gone, gone', find-chain t v i, same_tok-sym x z)
+                pick false q = grind (q, same_tok-sym x z)
+        side false gb =
+          ap (λ v. find v u) (cond-f (same_tok y x) _ _ e ∙ cond-f (goes_before x y) _ _ gb) ∙ old u
+          where
+            old : (u : List trie-Tok)
+                → find (Edge y c (ins l (x ∷ t) i)) u ≡ cond (same_toks u (x ∷ t))
+                    (or_else (find (Edge y c l) (x ∷ t)) (Some i)) (find (Edge y c l) u)
+            old [] = il []
+            old (z ∷ v) = pick (same_tok y z) refl
+              where
+                pick : (k : Bool) → same_tok y z ≡ k
+                    → find (Edge y c (ins l (x ∷ t) i)) (z ∷ v) ≡ cond (same_toks (z ∷ v) (x ∷ t))
+                        (or_else (find (Edge y c l) (x ∷ t)) (Some i)) (find (Edge y c l) (z ∷ v))
+                pick true q =
+                  let yz : y ≡ z = same_tok-eq y z q in
+                  let zx : same_tok z x ≡ false = subst (λ w. same_tok w x ≡ false) yz e in
+                  grind (q, zx)
+                pick false q = grind (q, e, il (z ∷ v))
+
+-- ---- Building a level from a list of routes
+
+pub or_else-None : (o : Option ℕ) → or_else o None ≡ o
+or_else-None None = refl
+or_else-None (Some _) = refl
+
+pub good-grow : (l : trie-Level) (rs : List (List parse-Part)) (k : ℕ) → good l ≡ true → good (grow l rs k) ≡ true
+good-grow l [] _ g = g
+good-grow l (r ∷ rs) k g = good-grow (ins l (toks r) k) rs (k + 1) (good-ins l (toks r) k g)
+
+pub find-grow : (l : trie-Level) (rs : List (List parse-Part)) (k : ℕ) (u : List trie-Tok) → good l ≡ true
+    → find (grow l rs k) u ≡ or_else (find l u) (first_index rs u k)
+find-grow l [] _ u _ = sym (or_else-None (find l u))
+find-grow l (r ∷ rs) k u g =
+    let ih = find-grow (ins l (toks r) k) rs (k + 1) u (good-ins l (toks r) k g) in
+    ih ∙ go (same_toks u (toks r)) refl
+  where
+    go : (b : Bool) → same_toks u (toks r) ≡ b
+        → or_else (find (ins l (toks r) k) u) (first_index rs u (k + 1))
+            ≡ or_else (find l u) (first_index (r ∷ rs) u k)
+    go true e =
+      let ur : u ≡ toks r = same_toks-eq u (toks r) e in
+      let step : find (ins l (toks r) k) u ≡ or_else (find l u) (Some k) =
+            find-ins l (toks r) u k g ∙ cond-t (same_toks u (toks r)) _ _ e
+              ∙ ap (λ w. or_else (find l w) (Some k)) (sym ur) in
+      ap (λ v. or_else v (first_index rs u (k + 1))) step ∙ last (find l u)
+      where
+        last : (o : Option ℕ) → or_else (or_else o (Some k)) (first_index rs u (k + 1))
+            ≡ or_else o (cond (same_toks u (toks r)) (Some k) (first_index rs u (k + 1)))
+        last None = sym (cond-t (same_toks u (toks r)) _ _ e)
+        last (Some _) = refl
+    go false e =
+      ap (λ v. or_else v (first_index rs u (k + 1))) (find-ins l (toks r) u k g ∙ cond-f (same_toks u (toks r)) _ _ e)
+        ∙ ap (λ v. or_else (find l u) v) (sym (cond-f (same_toks u (toks r)) _ _ e))

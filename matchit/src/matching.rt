@@ -1,0 +1,397 @@
+// Copyright 2026 The matchit-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! When a path matches a route, and when two routes conflict. Each function is one definition of
+//! `specs/Lib.antt`.
+
+use crate::parse::Part;
+
+/// The length of the bytes up to and including the first `/`
+pub fn seg_len(rest: &[u8]) -> usize
+    ensures value { result ≡ length (specs.seg rest.now) }
+    ensures bound { result ≤ length rest.now }
+{
+    match rest.split_first() {
+        None => 0,
+        Some((x, r)) => {
+            if *x == 47 {
+                1
+            } else {
+                1 + seg_len(r)
+            }
+        }
+    }
+}
+
+pub fn has_slash(rest: &[u8]) -> bool
+    ensures { result ≡ specs.has_slash rest.now }
+{
+    match rest.split_first() {
+        None => false,
+        Some((x, r)) => *x == 47 || has_slash(r),
+    }
+}
+
+pub fn same(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.same a.now b.now }
+{
+    match a.split_first() {
+        None => b.len() == 0,
+        Some((x, xs)) => {
+            match b.split_first() {
+                None => false,
+                Some((y, ys)) => *x == *y && same(xs, ys),
+            }
+        }
+    }
+}
+
+pub fn same_wide(a: &[u16], b: &[u16]) -> bool
+    ensures { result ≡ specs.same a.now b.now }
+{
+    match a.split_first() {
+        None => b.len() == 0,
+        Some((x, xs)) => {
+            match b.split_first() {
+                None => false,
+                Some((y, ys)) => *x == *y && same_wide(xs, ys),
+            }
+        }
+    }
+}
+
+pub fn starts(needle: &[u8], rest: &[u8]) -> bool
+    ensures { result ≡ specs.starts needle.now rest.now }
+{
+    match needle.split_first() {
+        None => true,
+        Some((n, ns)) => {
+            match rest.split_first() {
+                None => false,
+                Some((x, xs)) => *n == *x && starts(ns, xs),
+            }
+        }
+    }
+}
+
+pub fn ends(s: &[u8], suffix: &[u8]) -> bool
+    ensures { result ≡ specs.ends s.now suffix.now }
+{
+    suffix.len() <= s.len() && same(&s[s.len() - suffix.len()..], suffix)
+}
+
+pub fn fits(suffix: &[u8], rest: &[u8]) -> bool
+    ensures { result ≡ specs.fits suffix.now rest.now }
+{
+    let n = seg_len(rest);
+    suffix.len() < n && ends(&rest[..n], suffix) && (suffix.len() > 0 || !has_slash(rest))
+}
+
+/// The parameters, each its name and where its value starts and ends, if the rest of the path matches the parts
+pub fn matches(parts: &[Part], at: usize, rest: &[u8]) -> Option<Vec<(Vec<u8>, usize, usize)>>
+    requires { at + length rest.now < 2 ^ 64 }
+    ensures { result ≡ specs.matches parts.now at rest.now }
+{
+    match parts.split_first() {
+        None => {
+            if rest.len() == 0 {
+                Some(Vec::new())
+            } else {
+                None
+            }
+        }
+        Some((p, ps)) => {
+            match p {
+                Part::Static(s) => {
+                    if starts(s.as_slice(), rest) {
+                        matches(ps, at + s.len(), &rest[s.len()..])
+                    } else {
+                        None
+                    }
+                }
+                Part::Param(n, suffix) => {
+                    if fits(suffix.as_slice(), rest) {
+                        let k = seg_len(rest);
+                        match matches(ps, at + k, &rest[k..]) {
+                            None => None,
+                            Some(mut found) => {
+                                found.insert(0, (n.clone(), at, at + (k - suffix.len())));
+                                Some(found)
+                            }
+                        }
+                    } else {
+                        None
+                    }
+                }
+                Part::CatchAll(n) => {
+                    if rest.len() > 0 {
+                        match matches(ps, at + rest.len(), &rest[rest.len()..]) {
+                            None => None,
+                            Some(mut found) => {
+                                found.insert(0, (n.clone(), at, at + rest.len()));
+                                Some(found)
+                            }
+                        }
+                    } else {
+                        None
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn widen(mut out: Vec<u16>, s: &[u8]) -> Vec<u16>
+    ensures { result ≡ out ++ s.now }
+{
+    match s.split_first() {
+        None => out,
+        Some((x, r)) => {
+            out.push(*x as u16);
+            widen(out, r)
+        }
+    }
+}
+
+/// A route as one list: its bytes, 256 for a parameter, 257 for a catch-all
+pub fn flat(mut out: Vec<u16>, parts: &[Part]) -> Vec<u16>
+    ensures { result ≡ out ++ specs.flat parts.now }
+{
+    match parts.split_first() {
+        None => out,
+        Some((p, ps)) => {
+            match p {
+                Part::Static(s) => flat(widen(out, s.as_slice()), ps),
+                Part::Param(_, suffix) => {
+                    out.push(256);
+                    flat(widen(out, suffix.as_slice()), ps)
+                }
+                Part::CatchAll(_) => {
+                    out.push(257);
+                    flat(out, ps)
+                }
+            }
+        }
+    }
+}
+
+fn upto(mut out: Vec<u16>, r: &[u16]) -> Vec<u16>
+    ensures { result ≡ out ++ specs.upto r.now }
+{
+    match r.split_first() {
+        None => out,
+        Some((x, xs)) => {
+            if *x == 47 {
+                out
+            } else {
+                out.push(*x);
+                upto(out, xs)
+            }
+        }
+    }
+}
+
+fn lead_len(r: &[u16]) -> usize
+    ensures { result ≡ length (specs.lead r.now) }
+    ensures bound { result ≤ length r.now }
+{
+    match r.split_first() {
+        None => 0,
+        Some((x, xs)) => {
+            if *x >= 256 {
+                0
+            } else {
+                1 + lead_len(xs)
+            }
+        }
+    }
+}
+
+fn kind(r: &[u16]) -> u16
+    ensures { result ≡ specs.kind r.now }
+{
+    match r.split_first() {
+        None => 0,
+        Some((x, xs)) => {
+            if *x >= 256 {
+                *x
+            } else {
+                kind(xs)
+            }
+        }
+    }
+}
+
+fn after_len(r: &[u16]) -> usize
+    ensures { result ≡ length (specs.after r.now) }
+{
+    match r.split_first() {
+        None => 0,
+        Some((x, xs)) => {
+            if *x >= 256 {
+                xs.len()
+            } else {
+                after_len(xs)
+            }
+        }
+    }
+}
+
+fn same_lead(x: &[u16], y: &[u16]) -> bool
+    ensures { result ≡ specs.same (specs.lead x.now) (specs.lead y.now) }
+{
+    match x.split_first() {
+        None => lead_len(y) == 0,
+        Some((a, xs)) => {
+            match y.split_first() {
+                None => *a >= 256,
+                Some((b, ys)) => {
+                    if *a >= 256 {
+                        *b >= 256
+                    } else if *b >= 256 {
+                        false
+                    } else {
+                        *a == *b && same_lead(xs, ys)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Two different segments with a parameter each clash if, with the same prefix, one is a parameter and the other a
+/// catch-all, or if one has a prefix and the other a suffix.
+pub fn clash(x: &[u16], y: &[u16]) -> bool
+    ensures { result ≡ specs.clash x.now y.now }
+{
+    let kx = kind(x);
+    let ky = kind(y);
+    let px = lead_len(x) > 0;
+    let py = lead_len(y) > 0;
+    let sx = kx == 256 && after_len(x) > 0;
+    let sy = ky == 256 && after_len(y) > 0;
+    !same_wide(x, y) && kx > 0 && ky > 0 && ((same_lead(x, y) && kx != ky) || (px && sy) || (sx && py))
+}
+
+/// Two flat routes, read together up to the first segment where they differ
+pub fn walk(pre: Vec<u16>, a: &[u16], b: &[u16]) -> bool
+    ensures { result ≡ specs.walk pre a.now b.now }
+{
+    match a.split_first() {
+        None => {
+            match b.split_first() {
+                None => true,
+                Some(_) => {
+                    let y = upto(pre.clone(), b);
+                    clash(pre.as_slice(), y.as_slice())
+                }
+            }
+        }
+        Some((x, xs)) => {
+            match b.split_first() {
+                None => {
+                    let s = upto(pre.clone(), a);
+                    clash(s.as_slice(), pre.as_slice())
+                }
+                Some((y, ys)) => {
+                    if *x == *y {
+                        if *x == 47 {
+                            walk(Vec::new(), xs, ys)
+                        } else {
+                            let mut pre = pre;
+                            pre.push(*x);
+                            walk(pre, xs, ys)
+                        }
+                    } else {
+                        let s = upto(pre.clone(), a);
+                        let t = upto(pre, b);
+                        clash(s.as_slice(), t.as_slice())
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn conflicts(a: &[Part], b: &[Part]) -> bool
+    ensures { result ≡ specs.conflicts a.now b.now }
+{
+    let x = flat(Vec::new(), a);
+    let y = flat(Vec::new(), b);
+    walk(Vec::new(), x.as_slice(), y.as_slice())
+}
+
+/// The place of the first route that conflicts
+pub fn first_conflict(all: &[Vec<Part>], route: &[Part], i: usize) -> Option<usize>
+    requires { i + length all.now < 2 ^ 64 }
+    ensures value { result ≡ specs.first_conflict all.now route.now i }
+    ensures bound { (j : ℕ) → result ≡ Some j → j < i + length all.now }
+{
+    match all.split_first() {
+        None => None,
+        Some((o, os)) => {
+            if conflicts(o.as_slice(), route) {
+                Some(i)
+            } else {
+                first_conflict(os, route, i + 1)
+            }
+        }
+    }
+}
+
+fn same_part(a: &Part, b: &Part) -> bool
+    ensures { result ≡ specs.same_part a.now b.now }
+{
+    match a {
+        Part::Static(x) => {
+            match b {
+                Part::Static(y) => same(x.as_slice(), y.as_slice()),
+                _ => false,
+            }
+        }
+        Part::Param(n, s) => {
+            match b {
+                Part::Param(m, t) => same(n.as_slice(), m.as_slice()) && same(s.as_slice(), t.as_slice()),
+                _ => false,
+            }
+        }
+        Part::CatchAll(n) => {
+            match b {
+                Part::CatchAll(m) => same(n.as_slice(), m.as_slice()),
+                _ => false,
+            }
+        }
+    }
+}
+
+fn same_parts(a: &[Part], b: &[Part]) -> bool
+    ensures { result ≡ specs.same_parts a.now b.now }
+{
+    match a.split_first() {
+        None => b.len() == 0,
+        Some((x, xs)) => {
+            match b.split_first() {
+                None => false,
+                Some((y, ys)) => same_part(x, y) && same_parts(xs, ys),
+            }
+        }
+    }
+}
+
+/// The place of the route with the same parts and names
+pub fn position(all: &[Vec<Part>], route: &[Part], i: usize) -> Option<usize>
+    requires { i + length all.now < 2 ^ 64 }
+    ensures value { result ≡ specs.position all.now route.now i }
+    ensures bound { (j : ℕ) → result ≡ Some j → j < i + length all.now }
+{
+    match all.split_first() {
+        None => None,
+        Some((o, os)) => {
+            if same_parts(o.as_slice(), route) {
+                Some(i)
+            } else {
+                position(os, route, i + 1)
+            }
+        }
+    }
+}

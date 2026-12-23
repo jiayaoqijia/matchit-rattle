@@ -1,0 +1,354 @@
+-- Copyright 2026 The matchit-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A level whose keys are the first index of each route's tokens gives, by `search`, the route that `winner` picks.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, not, refl, true, ℕ, ⊤, ◌&&◌,
+    ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use drop, get_elem?, get_or, take
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.matchit.types use parse-Part, Static, Param, CatchAll, trie-Tok, One, Seg, Rest, trie-Level, Empty, End, Edge
+from Rattle.matchit.specs use
+    seg, has_slash, same, starts, ends, fits, Found, cons_found, matches, bytes, toks, blocks, blocked, tless,
+    same_tok, before, Best, better, pick, winner, tm, same_toks, or_else, first_index, find, end_of, catch, search,
+    chain, goes_before, ins, grow, in_order, ok_after, has_key, good, is_some, Rep
+from Rattle.matchit.crate.proofs.Basics use
+    same-refl, same-eq, same_tok-refl, same_tok-eq, same_toks-refl, same_toks-eq, tless-irrefl, before-irrefl,
+    before-asym, tm-nil, blocks-nil, end_of-find, search-nil, catch-find, after-keys
+from Rattle.matchit.crate.proofs.Search use Unblocked, Cand, Least, Finds, cond-f, cond-t, search-finds
+
+
+-- ---- Matching a route is matching its tokens.
+
+is_some-cons : (x : Found) (m : Option (List Found)) → is_some (cons_found x m) ≡ is_some m
+is_some-cons _ None = refl
+is_some-cons _ (Some _) = refl
+
+is_some-cond : {A : Type 0} (b : Bool) (m : Option A) → is_some (cond b m None) ≡ (b && is_some m)
+is_some-cond true _ = refl
+is_some-cond false _ = refl
+
+is_some-cond-some : {A : Type 0} (b : Bool) (x : A) → is_some (cond b (Some x) None) ≡ b
+is_some-cond-some true _ = refl
+is_some-cond-some false _ = refl
+
+pub tm-bytes : (s : List ℕ) (ts : List trie-Tok) (rest : List ℕ)
+    → tm (bytes s ++ ts) rest ≡ (starts s rest && tm ts (drop (length s) rest))
+tm-bytes [] ts rest = refl
+tm-bytes (b ∷ bs) ts [] = refl
+tm-bytes (b ∷ bs) ts (c ∷ r) = grind (tm-bytes bs ts r)
+
+pub matches-tm : (ps : List parse-Part) (at : ℕ) (rest : List ℕ) → is_some (matches ps at rest) ≡ tm (toks ps) rest
+matches-tm [] at rest = is_some-cond-some (eqb (length rest) 0) []
+matches-tm (Static s ∷ ps) at rest =
+    is_some-cond (starts s rest) _ ∙ ap (λ v. starts s rest && v) (matches-tm ps (at + length s) (drop (length s) rest))
+      ∙ sym (tm-bytes s (toks ps) rest)
+matches-tm (Param n s ∷ ps) at rest =
+    is_some-cond (fits s rest) _ ∙ ap (λ v. fits s rest && v)
+      (is_some-cons _ _ ∙ matches-tm ps (at + length (seg rest)) (drop (length (seg rest)) rest))
+matches-tm (CatchAll n ∷ ps) at rest =
+    is_some-cond (ltb 0 (length rest)) _ ∙ ap (λ v. ltb 0 (length rest) && v)
+      (is_some-cons _ _ ∙ matches-tm ps (at + length rest) [])
+
+-- ---- The routes' keys
+
+first_index-in : (pre : List (List parse-Part)) (r : List parse-Part) (rs : List (List parse-Part)) (k : ℕ)
+    → is_some (first_index (pre ++ (r ∷ rs)) (toks r) k) ≡ true
+first_index-in [] r rs k = grind (same_toks-refl (toks r))
+first_index-in (a ∷ pre) r rs k = go (same_toks (toks r) (toks a)) refl (first_index-in pre r rs (k + 1))
+  where
+    go : (b : Bool) → same_toks (toks r) (toks a) ≡ b → is_some (first_index (pre ++ (r ∷ rs)) (toks r) (k + 1)) ≡ true
+        → is_some (first_index ((a ∷ pre) ++ (r ∷ rs)) (toks r) k) ≡ true
+    go true e _ = grind e
+    go false e rec = grind (e, rec)
+
+first_index-hit : (rs : List (List parse-Part)) (t : List trie-Tok) (k i : ℕ) → first_index rs t k ≡ Some i
+    → (r : List parse-Part) × (get_elem? rs (i - k) ≡ Some r) × (t ≡ toks r) × (k ≤ i)
+first_index-hit [] t k i h = absurd (grind h)
+first_index-hit (r ∷ rs) t k i h = go (same_toks t (toks r)) refl (first_index-hit rs t (k + 1) i)
+  where
+    go : (b : Bool) → same_toks t (toks r) ≡ b
+        → (first_index rs t (k + 1) ≡ Some i
+            → (r' : List parse-Part) × (get_elem? rs (i - (k + 1)) ≡ Some r') × (t ≡ toks r') × (k + 1 ≤ i))
+        → (r' : List parse-Part) × (get_elem? (r ∷ rs) (i - k) ≡ Some r') × (t ≡ toks r') × (k ≤ i)
+    go true e _ =
+      let ik : k ≡ i = grind (h, e) in
+      (r, grind ik, same_toks-eq t (toks r) e, grind ik)
+    go false e rec =
+      let inner = rec (grind (h, e)) in
+      let shift : i - k ≡ suc (i - (k + 1)) = grind inner.3 in
+      (inner.0, ap (get_elem? (r ∷ rs)) shift ∙ inner.1, inner.2, grind inner.3)
+
+blocked-false : (all : List (List parse-Part)) (r : List parse-Part) (path : List ℕ) (u : List trie-Tok) (k : ℕ)
+    → blocked all r path ≡ false → is_some (first_index all u k) ≡ true → blocks u (toks r) path ≡ false
+blocked-false [] r path u k _ h = absurd (grind h)
+blocked-false (a ∷ others) r path u k b h = go (same_toks u (toks a)) refl (blocked-false others r path u (k + 1) (grind b))
+  where
+    go : (s : Bool) → same_toks u (toks a) ≡ s
+        → (is_some (first_index others u (k + 1)) ≡ true → blocks u (toks r) path ≡ false)
+        → blocks u (toks r) path ≡ false
+    go true e _ = subst (λ w. blocks w (toks r) path ≡ false) (sym (same_toks-eq u (toks a) e)) (grind b)
+    go false e rec = rec (grind (h, e))
+
+unblocked-route : (all : List (List parse-Part)) (r : List parse-Part) (path : List ℕ) (k : ℕ)
+    → ((u : List trie-Tok) → is_some (first_index all u k) ≡ true → blocks u (toks r) path ≡ false)
+    → blocked all r path ≡ false
+unblocked-route [] r path k _ = refl
+unblocked-route (a ∷ others) r path k h =
+    let head : blocks (toks a) (toks r) path ≡ false = h (toks a) (grind (same_toks-refl (toks a))) in
+    let tail : blocked others r path ≡ false =
+          unblocked-route others r path (k + 1) (λ u key. h u (shift u key)) in
+    grind (head, tail)
+  where
+    shift : (u : List trie-Tok) → is_some (first_index others u (k + 1)) ≡ true → is_some (first_index (a ∷ others) u k) ≡ true
+    shift u key = go (same_toks u (toks a)) refl
+      where
+        go : (s : Bool) → same_toks u (toks a) ≡ s → is_some (first_index (a ∷ others) u k) ≡ true
+        go true e = grind e
+        go false e = grind (e, key)
+
+get-mid : (pre : List (List parse-Part)) (r : List parse-Part) (rs : List (List parse-Part)) → get_elem? (pre ++ (r ∷ rs)) (length pre) ≡ Some r
+get-mid [] r rs = refl
+get-mid (a ∷ pre) r rs = grind (get-mid pre r rs)
+
+append-snoc : (pre : List (List parse-Part)) (r : List parse-Part) (rs : List (List parse-Part)) → pre ++ (r ∷ rs) ≡ (pre ++ [ r ]) ++ rs
+append-snoc [] r rs = refl
+append-snoc (a ∷ pre) r rs = ap (λ w. a ∷ w) (append-snoc pre r rs)
+
+length-snoc : (pre : List (List parse-Part)) (r : List parse-Part) → length (pre ++ [ r ]) ≡ length pre + 1
+length-snoc [] r = refl
+length-snoc (a ∷ pre) r = grind (length-snoc pre r)
+
+-- ---- The pick
+
+mod _ (l : trie-Level) (routes : List (List parse-Part)) (path : List ℕ) (rep : Rep l routes) where
+  key-route : (u : List trie-Tok) → is_some (find l u) ≡ is_some (first_index routes u 0)
+  key-route u = ap is_some (rep.1 u)
+
+  -- A route that matches and isn't blocked is a candidate of the level.
+  pub route-cand : (pre : List (List parse-Part)) (r : List parse-Part) (rs : List (List parse-Part)) (f : List Found)
+      → routes ≡ pre ++ (r ∷ rs) → matches r 0 path ≡ Some f → blocked routes r path ≡ false
+      → Cand l (toks r) path
+  route-cand pre r rs f split m b =
+      (key-route (toks r) ∙ subst (λ w. is_some (first_index w (toks r) 0) ≡ true) (sym split) (first_index-in pre r rs 0),
+        sym (matches-tm r 0 path) ∙ ap is_some m,
+        λ o key. blocked-false routes r path o 0 b (sym (key-route o) ∙ key))
+
+  -- The winner's route isn't blocked.
+  pub winner-unblocked : (r : List parse-Part) → Unblocked l (toks r) path → blocked routes r path ≡ false
+  winner-unblocked r unb = unblocked-route routes r path 0 (λ u key. unb u (key-route u ∙ key))
+
+  none-step : (pre : List (List parse-Part)) (r : List parse-Part) (rs : List (List parse-Part))
+      → routes ≡ pre ++ (r ∷ rs) → Finds l path None
+      → pick routes rs (length (pre ++ [ r ])) path None ≡ None
+      → pick routes (r ∷ rs) (length pre) path None ≡ None
+  none-step pre r rs split nothing next =
+      let next' : pick routes rs (length pre + 1) path None ≡ None =
+            subst (λ n. pick routes rs n path None ≡ None) (length-snoc pre r) next in
+      go (matches r 0 path) refl next'
+    where
+      go : (m : Option (List Found)) → matches r 0 path ≡ m → pick routes rs (length pre + 1) path None ≡ None
+          → pick routes (r ∷ rs) (length pre) path None ≡ None
+      go None e n =
+        subst (λ v. pick routes rs (length pre + 1) path (elim v [
+            | None ↦ None
+            | Some found ↦ cond (blocked routes r path) None (better (length pre, found, toks r) None)
+            ]) ≡ None) (sym e) n
+      go (Some f) e n = side (blocked routes r path) refl
+        where
+          side : (b : Bool) → blocked routes r path ≡ b → pick routes (r ∷ rs) (length pre) path None ≡ None
+          side true q =
+            subst (λ v. pick routes rs (length pre + 1) path (elim v [
+                | None ↦ None
+                | Some found ↦ cond (blocked routes r path) None (better (length pre, found, toks r) None)
+                ]) ≡ None) (sym e)
+              (subst (λ c. pick routes rs (length pre + 1) path (cond c None (better (length pre, f, toks r) None)) ≡ None)
+                (sym q) n)
+          side false q = absurd (nothing (toks r) (route-cand pre r rs f split e q))
+
+  -- With no candidate, no route is picked.
+  pub pick-none : (pre rs : List (List parse-Part)) → routes ≡ pre ++ rs → Finds l path None
+      → pick routes rs (length pre) path None ≡ None
+  pick-none pre [] _ _ = refl
+  pick-none pre (r ∷ rs) split nothing =
+      none-step pre r rs split nothing (pick-none (pre ++ [ r ]) rs (split ∙ append-snoc pre r rs) nothing)
+
+  -- The winner: its key, its place, its candidate's facts, and its route with the parameters found
+  abbrev pub Before : List trie-Tok → Option Best → Type 0
+  Before _ None = ⊤
+  Before t (Some b) = before t b.2 ≡ true
+
+  abbrev pub State : List trie-Tok → ℕ → List Found → ℕ → List (List parse-Part) → Option Best → Type 0
+  State t i found* k rs best = ((first_index rs t k ≡ Some i) × Before t best) ⊎ (best ≡ Some (i, found*, t))
+
+  -- The next best, after a route that is a candidate
+  better-state : (t : List trie-Tok) (i : ℕ) (found* : List Found) (k : ℕ) (rs : List (List parse-Part))
+      (r : List parse-Part) (f : List Found) (best : Option Best) → Least l t path → Cand l (toks r) path
+      → (first_index (r ∷ rs) t k ≡ Some i → same_toks t (toks r) ≡ true → (k ≡ i) × (f ≡ found*))
+      → State t i found* k (r ∷ rs) best → State t i found* (k + 1) rs (better (k, f, toks r) best)
+  better-state t i found* k rs r f best least cand winner state = elim state [
+      | inl a ↦ ahead a.0 a.1
+      | inr b ↦ inr (keep best b)
+      ]
+    where
+      other : (toks r ≡ t) ⊎ (before t (toks r) ≡ true)
+      other = least (toks r) cand
+      keep : (best : Option Best) → best ≡ Some (i, found*, t) → better (k, f, toks r) best ≡ Some (i, found*, t)
+      keep best b =
+        let later : before (toks r) t ≡ false = elim other [
+              | inl same ↦ subst (λ w. before w t ≡ false) (sym same) (before-irrefl t)
+              | inr earlier ↦ before-asym t (toks r) earlier
+              ] in
+        ap (better (k, f, toks r)) b ∙ cond-f (before (toks r) t) _ _ later
+      ahead : first_index (r ∷ rs) t k ≡ Some i → Before t best → State t i found* (k + 1) rs (better (k, f, toks r) best)
+      ahead first before-best = go (same_toks t (toks r)) refl
+        where
+          go : (s : Bool) → same_toks t (toks r) ≡ s → State t i found* (k + 1) rs (better (k, f, toks r) best)
+          go true e =
+            let w = winner first e in
+            let tr : t ≡ toks r = same_toks-eq t (toks r) e in
+            inr (take-it best before-best ∙ ap (λ x. Some (x, f, toks r)) w.0 ∙ ap (λ x. Some (i, x, toks r)) w.1
+              ∙ ap (λ x. Some (i, found*, x)) (sym tr))
+            where
+              take-it : (best : Option Best) → Before t best → better (k, f, toks r) best ≡ Some (k, f, toks r)
+              take-it None _ = refl
+              take-it (Some b) bb =
+                cond-t (before (toks r) b.2) _ _ (subst (λ x. before x b.2 ≡ true) (same_toks-eq t (toks r) e) bb)
+          go false e =
+            let rest-first : first_index rs t (k + 1) ≡ Some i = sym (cond-f (same_toks t (toks r)) _ _ e) ∙ first in
+            let earlier : before t (toks r) ≡ true = elim other [
+                  | inl same ↦ absurd (grind (e, subst (λ x. same_toks t x ≡ true) (sym same) (same_toks-refl t)))
+                  | inr earlier ↦ earlier
+                  ] in
+            inl (rest-first, after-best best before-best earlier)
+            where
+              after-best : (best : Option Best) → Before t best → before t (toks r) ≡ true
+                  → Before t (better (k, f, toks r) best)
+              after-best None _ er = er
+              after-best (Some b) bb er = go2 (before (toks r) b.2) refl
+                where
+                  go2 : (c : Bool) → before (toks r) b.2 ≡ c → Before t (better (k, f, toks r) (Some b))
+                  go2 true q = subst (λ v. Before t v) (sym (cond-t (before (toks r) b.2) _ _ q)) er
+                  go2 false q = subst (λ v. Before t v) (sym (cond-f (before (toks r) b.2) _ _ q)) bb
+
+  -- A route that isn't a candidate leaves the best as it was.
+  same-state : (t : List trie-Tok) (i : ℕ) (found* : List Found) (k : ℕ) (rs : List (List parse-Part))
+      (r : List parse-Part) (best : Option Best) → (same_toks t (toks r) ≡ true → ⊥)
+      → State t i found* k (r ∷ rs) best → State t i found* (k + 1) rs best
+  same-state t i found* k rs r best not-winner state = elim state [
+      | inl a ↦ inl (go (same_toks t (toks r)) refl a.0, a.1)
+      | inr b ↦ inr b
+      ]
+    where
+      go : (s : Bool) → same_toks t (toks r) ≡ s → first_index (r ∷ rs) t k ≡ Some i → first_index rs t (k + 1) ≡ Some i
+      go true e _ = absurd (not-winner e)
+      go false e first = sym (cond-f (same_toks t (toks r)) _ _ e) ∙ first
+
+  some-step : (t : List trie-Tok) (i : ℕ) (found* : List Found) (r* : List parse-Part)
+      → Least l t path → Cand l t path → get_elem? routes i ≡ Some r* → t ≡ toks r* → matches r* 0 path ≡ Some found*
+      → (pre : List (List parse-Part)) (r : List parse-Part) (rs : List (List parse-Part)) (best : Option Best)
+      → routes ≡ pre ++ (r ∷ rs) → State t i found* (length pre) (r ∷ rs) best
+      → ((best' : Option Best) → routes ≡ (pre ++ [ r ]) ++ rs → State t i found* (length (pre ++ [ r ])) rs best'
+          → pick routes rs (length (pre ++ [ r ])) path best' ≡ Some (i, found*, t))
+      → pick routes (r ∷ rs) (length pre) path best ≡ Some (i, found*, t)
+  some-step t i found* r* least cand at* is* m* pre r rs best split state rec =
+      go (matches r 0 path) refl
+    where
+      len : length (pre ++ [ r ]) ≡ length pre + 1
+      len = length-snoc pre r
+      next : (best' : Option Best) → State t i found* (length pre + 1) rs best'
+          → pick routes rs (length pre + 1) path best' ≡ Some (i, found*, t)
+      next best' st =
+        subst (λ n. pick routes rs n path best' ≡ Some (i, found*, t)) len
+          (rec best' (split ∙ append-snoc pre r rs) (subst (λ n. State t i found* n rs best') (sym len) st))
+      -- A route with the winner's tokens matches and isn't blocked.
+      not-match : same_toks t (toks r) ≡ true → matches r 0 path ≡ None → ⊥
+      not-match s e =
+        let tr : t ≡ toks r = same_toks-eq t (toks r) s in
+        absurd (grind (matches-tm r 0 path, e, subst (λ x. tm x path ≡ true) tr cand.1))
+      not-unblocked : same_toks t (toks r) ≡ true → blocked routes r path ≡ true → ⊥
+      not-unblocked s q =
+        let tr : t ≡ toks r = same_toks-eq t (toks r) s in
+        absurd (grind (q, winner-unblocked r (subst (λ x. Unblocked l x path) tr cand.2)))
+      -- The winner's place, and its parameters
+      winner-facts : (f : List Found) → matches r 0 path ≡ Some f → first_index (r ∷ rs) (t) (length pre) ≡ Some i
+          → same_toks t (toks r) ≡ true → (length pre ≡ i) × (f ≡ found*)
+      winner-facts f e first s =
+        let place : length pre ≡ i = grind (first, s) in
+        let here : get_elem? routes (length pre) ≡ Some r = ap (λ w. get_elem? w (length pre)) split ∙ get-mid pre r rs in
+        let same-route : r ≡ r* = grind (here, at*, place) in
+        (place, grind (e, m*, same-route))
+      go : (m : Option (List Found)) → matches r 0 path ≡ m → pick routes (r ∷ rs) (length pre) path best ≡ Some (i, found*, t)
+      go None e =
+        subst (λ v. pick routes rs (length pre + 1) path (elim v [
+            | None ↦ best
+            | Some found ↦ cond (blocked routes r path) best (better (length pre, found, toks r) best)
+            ]) ≡ Some (i, found*, t)) (sym e)
+          (next best (same-state t i found* (length pre) rs r best (λ s. not-match s e) state))
+      go (Some f) e = side (blocked routes r path) refl
+        where
+          side : (b : Bool) → blocked routes r path ≡ b → pick routes (r ∷ rs) (length pre) path best ≡ Some (i, found*, t)
+          side true q =
+            subst (λ v. pick routes rs (length pre + 1) path (elim v [
+                | None ↦ best
+                | Some found ↦ cond (blocked routes r path) best (better (length pre, found, toks r) best)
+                ]) ≡ Some (i, found*, t)) (sym e)
+              (subst (λ c. pick routes rs (length pre + 1) path (cond c best (better (length pre, f, toks r) best))
+                  ≡ Some (i, found*, t)) (sym q)
+                (next best (same-state t i found* (length pre) rs r best (λ s. not-unblocked s q) state)))
+          side false q =
+            subst (λ v. pick routes rs (length pre + 1) path (elim v [
+                | None ↦ best
+                | Some found ↦ cond (blocked routes r path) best (better (length pre, found, toks r) best)
+                ]) ≡ Some (i, found*, t)) (sym e)
+              (subst (λ c. pick routes rs (length pre + 1) path (cond c best (better (length pre, f, toks r) best))
+                  ≡ Some (i, found*, t)) (sym q)
+                (next (better (length pre, f, toks r) best)
+                  (better-state t i found* (length pre) rs r f best least (route-cand pre r rs f split e q)
+                    (winner-facts f e) state)))
+
+  -- The routes after the winner don't replace it, and those before it don't stop it.
+  pub pick-some : (t : List trie-Tok) (i : ℕ) (found* : List Found) (r* : List parse-Part)
+      → Least l t path → Cand l t path → get_elem? routes i ≡ Some r* → t ≡ toks r* → matches r* 0 path ≡ Some found*
+      → (pre rs : List (List parse-Part)) (best : Option Best) → routes ≡ pre ++ rs
+      → State t i found* (length pre) rs best → pick routes rs (length pre) path best ≡ Some (i, found*, t)
+  pick-some t i found* r* least cand at* is* m* pre [] best _ (inl a) = absurd (grind a.0)
+  pick-some t i found* r* least cand at* is* m* pre [] best _ (inr b) = b
+  pick-some t i found* r* least cand at* is* m* pre (r ∷ rs) best split state =
+      some-step t i found* r* least cand at* is* m* pre r rs best split state
+        (pick-some t i found* r* least cand at* is* m* (pre ++ [ r ]) rs)
+
+-- ---- The theorem
+
+-- What `at` gives: no route, or the place of the route that `winner` picks, the route, and its parameters
+abbrev pub Answer : List (List parse-Part) → List ℕ → Option ℕ → Type 0
+Answer routes path None = winner routes path ≡ None
+Answer routes path (Some i) =
+    (r : List parse-Part) × (get_elem? routes i ≡ Some r) × (found : List Found) × (matches r 0 path ≡ Some found)
+      × (winner routes path ≡ Some (i, found, toks r))
+
+pub search-winner : (l : trie-Level) (routes : List (List parse-Part)) (path : List ℕ) → Rep l routes
+    → Answer routes path (search l path)
+search-winner l routes path rep = go (search l path) refl
+  where
+    finish : (i : ℕ) (t : List trie-Tok) → Cand l t path → Least l t path → first_index routes t 0 ≡ Some i
+        → (r* : List parse-Part) → get_elem? routes i ≡ Some r* → t ≡ toks r*
+        → (m : Option (List Found)) → matches r* 0 path ≡ m → Answer routes path (Some i)
+    finish i t cand least first r* at* is* None q =
+      absurd (grind (matches-tm r* 0 path, q, subst (λ x. tm x path ≡ true) is* cand.1))
+    finish i t cand least first r* at* is* (Some f) q =
+      (r*, at*, f, q,
+        subst (λ x. winner routes path ≡ Some (i, f, x)) is*
+          (pick-some l routes path rep t i f r* least cand at* is* q [] routes None refl (inl (first, tt))))
+    go : (v : Option ℕ) → search l path ≡ v → Answer routes path (search l path)
+    go None e =
+      subst (Answer routes path) (sym e)
+        (pick-none l routes path rep [] routes refl (subst (Finds l path) e (search-finds l path rep.0)))
+    go (Some i) e =
+      let found = subst (Finds l path) e (search-finds l path rep.0) in
+      let first : first_index routes found.0 0 ≡ Some i = sym (rep.1 found.0) ∙ found.1 in
+      let hit = first_index-hit routes found.0 0 i first in
+      let at* : get_elem? routes i ≡ Some hit.0 = ap (get_elem? routes) (grind) ∙ hit.1 in
+      subst (Answer routes path) (sym e) (finish i found.0 found.2 found.3 first hit.0 at* hit.2 (matches hit.0 0 path) refl)

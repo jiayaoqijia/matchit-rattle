@@ -1,0 +1,242 @@
+// Copyright 2026 The matchit-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The parameters of a match. They keep the path and the route that it matched, and find each value again when it is
+//! asked for, so that a lookup allocates nothing.
+
+ghost { from Rattle.core.specs.Sequences.Slice use Gets };
+ghost { from Rattle.core.specs.Text.Str use IsRange, between };
+
+use core::marker::Model;
+
+use crate::matching::{fits, matches, same, seg_len, starts};
+use crate::parse::Part;
+
+/// The parameters of a match, in the order of the route
+#[derive(Drop)]
+pub struct Params<'r, 'p> {
+    path: &'p str,
+    route: &'r [Part],
+    ghost fits: { specs.is_some (specs.matches route.now 0 path.now) ≡ true },
+}
+
+/// Other crates see the parameters as the path, and each name with where its value starts and ends in the path.
+impl<'r, 'p> Model for Params<'r, 'p> {
+    ghost Value = { specs.Seen };
+    ghost Params = { λ path route. record { path = path.now; found = specs.found_in route.now path.now } };
+}
+
+impl<'r, 'p> Params<'r, 'p> {
+    /// The parameters of a route that matches the path
+    pub fn new(path: &'p str, route: &'r [Part]) -> Params<'r, 'p>
+        requires { specs.is_some (specs.matches route.now 0 path.now) ≡ true }
+        ensures { (result.path ≡ path.now) × (result.found ≡ specs.found_in route.now path.now) }
+    {
+        Params { path, route }
+    }
+
+    /// The number of parameters
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.found }
+    {
+        width(self.route)
+    }
+
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ eqb (length self.now.found) 0 }
+    {
+        width(self.route) == 0
+    }
+
+    /// Each parameter's name, and where its value starts and ends in the path
+    pub fn found(&self) -> Vec<(Vec<u8>, usize, usize)>
+        ensures { result ≡ self.now.found }
+    {
+        match matches(self.route, 0, self.path.as_bytes()) {
+            Some(found) => found,
+            None => Vec::new(),
+        }
+    }
+
+    /// Each parameter's name and the bytes of its value, in the order of the route. It allocates nothing.
+    pub fn iter(&self) -> Iter<'r, 'p>
+        ensures { result ≡ specs.with_values self.now.path self.now.found }
+    {
+        let path = self.path.as_bytes();
+        Iter { path, route: self.route, at: 0, rest: path }
+    }
+
+    /// The path that the parameters are in
+    pub fn path(&self) -> &'p str
+        ensures { result.now ≡ self.now.path }
+    {
+        self.path
+    }
+
+    /// The value of the first parameter with this name
+    pub fn get(&self, key: &str) -> Option<&'p str>
+        ensures {
+            elim (specs.lookup self.now.found key.now) [
+              | None ↦ result ≡ None
+              | Some r ↦ Gets (IsRange self.now.path r.0 r.1)
+                  (λ part. part.now ≡ between self.now.path r.0 r.1) result
+            ]
+        }
+    {
+        match self.find(key) {
+            None => None,
+            Some((a, b)) => self.path.get(a..b),
+        }
+    }
+
+    /// Where the value of the first parameter with this name starts and ends
+    fn find(&self, key: &str) -> Option<(usize, usize)>
+        ensures { result ≡ specs.lookup self.now.found key.now }
+    {
+        seek(self.route, 0, self.path.as_bytes(), key.as_bytes())
+    }
+
+    /// The bytes of the first parameter with this name: there are bytes for each name that the match has.
+    pub fn get_bytes(&self, key: &str) -> Option<&'p [u8]>
+        ensures {
+            elim (specs.lookup self.now.found key.now) [
+              | None ↦ result ≡ None
+              | Some r ↦ elim result [
+                  | None ↦ ⊥
+                  | Some part ↦ part.now ≡ between self.now.path r.0 r.1
+                  ]
+            ]
+        }
+    {
+        match self.find(key) {
+            None => None,
+            Some((a, b)) => Some(&self.path.as_bytes()[a..b]),
+        }
+    }
+}
+
+/// The number of parameters and catch-alls of a route
+fn width(parts: &[Part]) -> usize
+    ensures { result ≡ specs.width parts.now }
+{
+    match parts.split_first() {
+        None => 0,
+        Some((p, ps)) => match p {
+            Part::Static(_) => width(ps),
+            _ => width(ps) + 1,
+        },
+    }
+}
+
+/// Where the value of the first parameter with this name starts and ends, if the rest of the path, from `at`, matches
+/// the parts
+fn seek(parts: &[Part], at: usize, rest: &[u8], key: &[u8]) -> Option<(usize, usize)>
+    requires { at + length rest.now < 2 ^ 64 }
+    ensures { result ≡ specs.seek parts.now at rest.now key.now }
+{
+    match parts.split_first() {
+        None => None,
+        Some((p, ps)) => match p {
+            Part::Static(s) => {
+                let k = if s.len() < rest.len() { s.len() } else { rest.len() };
+                seek(ps, at + k, &rest[k..], key)
+            }
+            Part::Param(n, suffix) => {
+                let k = seg_len(rest);
+                if same(n.as_slice(), key) {
+                    let v = if suffix.len() < k { k - suffix.len() } else { 0 };
+                    Some((at, at + v))
+                } else {
+                    seek(ps, at + k, &rest[k..], key)
+                }
+            }
+            Part::CatchAll(n) => {
+                if same(n.as_slice(), key) {
+                    Some((at, at + rest.len()))
+                } else {
+                    seek(ps, at + rest.len(), &rest[rest.len()..], key)
+                }
+            }
+        },
+    }
+}
+
+/// The parameters of a match, one at a time: each name and the bytes of its value
+#[derive(Drop)]
+pub struct Iter<'r, 'p> {
+    path: &'p [u8],
+    route: &'r [Part],
+    at: usize,
+    rest: &'p [u8],
+    ghost fits: {
+        (specs.is_some (specs.matches route.now at rest.now) ≡ true) × (at + length rest.now ≡ length path.now)
+    },
+}
+
+/// Other crates see the parameters that are left, each name with the bytes of its value.
+impl<'r, 'p> Model for Iter<'r, 'p> {
+    ghost Value = { List (List ℕ × List ℕ) };
+    ghost Iter = { λ path route at rest. specs.with_values path.now (specs.found_of (specs.matches route.now at rest.now)) };
+}
+
+impl<'r, 'p> Iterator for Iter<'r, 'p> {
+    type Item = (&'r [u8], &'p [u8]);
+    ghost next_gives = { specs.Pops (λ item. (item.0.now, item.1.now)) };
+
+    fn next(&mut self) -> Option<(&'r [u8], &'p [u8])> {
+        match next_param(self.route, self.at, self.rest, self.path) {
+            None => None,
+            Some((name, value, route, at, rest)) => {
+                self.route = route;
+                self.at = at;
+                self.rest = rest;
+                Some((name, value))
+            }
+        }
+    }
+}
+
+/// The next parameter of a route that matches the rest of the path, from `at`, and where to go on from
+fn next_param<'r, 'p>(
+    route: &'r [Part],
+    at: usize,
+    rest: &'p [u8],
+    path: &'p [u8],
+) -> Option<(&'r [u8], &'p [u8], &'r [Part], usize, &'p [u8])>
+    requires { (specs.is_some (specs.matches route.now at rest.now) ≡ true) × (at + length rest.now ≡ length path.now) }
+    ensures {
+        elim result [
+          | None ↦ specs.with_values path.now (specs.found_of (specs.matches route.now at rest.now)) ≡ []
+          | Some r ↦
+              (specs.with_values path.now (specs.found_of (specs.matches route.now at rest.now))
+                ≡ (r.0.now, r.1.now) ∷ specs.with_values path.now (specs.found_of (specs.matches r.2.now r.3 r.4.now)))
+              × (specs.is_some (specs.matches r.2.now r.3 r.4.now) ≡ true) × (r.3 + length r.4.now ≡ length path.now)
+        ]
+    }
+{
+    match route.split_first() {
+        None => None,
+        Some((p, ps)) => match p {
+            Part::Static(s) => {
+                if starts(s.as_slice(), rest) {
+                    next_param(ps, at + s.len(), &rest[s.len()..], path)
+                } else {
+                    None
+                }
+            }
+            Part::Param(n, suffix) => {
+                if fits(suffix.as_slice(), rest) {
+                    let k = seg_len(rest);
+                    let value = &path[at..at + (k - suffix.len())];
+                    Some((n.as_slice(), value, ps, at + k, &rest[k..]))
+                } else {
+                    None
+                }
+            }
+            Part::CatchAll(n) => {
+                let value = &path[at..at + rest.len()];
+                Some((n.as_slice(), value, ps, at + rest.len(), &rest[rest.len()..]))
+            }
+        },
+    }
+}

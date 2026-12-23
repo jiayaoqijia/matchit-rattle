@@ -1,0 +1,214 @@
+-- Copyright 2026 The matchit-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Basics
+pub mod Search
+pub mod Insert
+pub mod Pick
+pub mod Router
+pub mod Bounds
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists
+from std.List use append-nil, append_assoc
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Some, [], cond, eqb, false, inl, inr, length, true, ℕ, refl, ◌&&◌, ◌+◌, ◌++◌, ◌∷◌, ◌<◌, ◌≡◌, ◌≤◌
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use lengths, take
+from Rattle.matchit.specs use seg, starts
+from Rattle.matchit.specs use matches
+from Rattle.matchit.crate.proofs.Router use found-below, found-none, found-route, rep-push, rep-grow
+from Rattle.matchit.specs use Inside, Rep, found_in, grow, ins, lookup, toks
+from Rattle.matchit.types use Empty
+from Rattle.matchit.crate.proofs.Bounds use
+    found_in-inside, lookup-inside, matches-inside, seek-found_in, width-found_in, width-le
+from Rattle.matchit.crate.needs use
+    router-impl-Router-V-insert-invariant_of-self-goal, router-impl-Router-V-remove-invariant_of-self-goal,
+    params-impl-Params-r-p-len-returns-goal, params-impl-Params-r-p-is_empty-returns-goal,
+    params-impl-Params-r-p-find-returns-goal, params-impl-Params-r-p-get_bytes-index-requires-goal,
+    router-impl-Router-V-at-in_bounds-value-goal, router-impl-Router-V-at-in_bounds-value-2-goal,
+    router-impl-Router-V-at-new-requires-goal, router-impl-Router-V-at-returns-goal,
+    router-impl-Router-V-at_mut-in_bounds-value-goal, router-impl-Router-V-at_mut-in_bounds-value-2-goal,
+    router-impl-Router-V-at_mut-new-requires-goal, router-impl-Router-V-at_mut-returns-goal
+from Rattle.std.contracts use string-String-read-Hidden
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+
+pub starts-length : (n l : List ℕ) → starts n l ≡ true → length n ≤ length l
+starts-length [] _ _ = grind
+starts-length (_ ∷ _) [] h = absurd (grind h)
+starts-length (x ∷ ns) (y ∷ ys) h = grind (starts-length ns ys (grind h))
+
+pub seg-take : (r : List ℕ) → take (length (seg r)) r ≡ seg r
+seg-take [] = refl
+seg-take (x ∷ r) = grind (seg-take r)
+
+pub ruleset default_tactic = (auto, with_elements, with_lists, append-nil, append_assoc, starts-length, seg-take, width-le)
+
+-- `insert`: a route that is added goes into the tree with its place.
+
+pub router-impl-Router-V-insert-invariant_of-self {𝓁} :
+    ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → router-impl-Router-V-insert-invariant_of-self-goal {𝓁}
+router-impl-Router-V-insert-invariant_of-self generics known = elim known.match-parse.branch [
+    | inl way ↦ rw (way.self-routes-is, way.self-texts-is, way.self-values-is, way.self-trie-is) known.invariant_of-self
+    | inr way ↦ elim way.match-first_conflict.branch [
+        | inl kept ↦
+            rw (way.self-routes-is, way.self-texts-is, way.self-values-is, way.self-trie-is, kept.self-routes-is,
+              kept.self-texts-is, kept.self-values-is, kept.self-trie-is) known.invariant_of-self
+        | inr added ↦
+            let tree : added.ins-trie.result ≡ ins known.fields_of-self.trie (toks way.in-Ok.field-0) (length known.fields_of-self.routes) =
+                  grind (added.ins-trie.ensures.value, added.replace-old.ensures.value, added.as_slice-in-None-2.ensures.value,
+                    added.toks-t.ensures.value, added.as_slice-in-None.ensures.value, added.len.ensures.value) in
+            let list : added.borrow-push.new ≡ known.fields_of-self.routes ++ [ way.in-Ok.field-0 ] = grind added.push.ensures.value in
+            let rep : Rep added.ins-trie.result added.borrow-push.new =
+                  rw (tree, list) (rep-push known.fields_of-self.trie known.fields_of-self.routes way.in-Ok.field-0
+                    known.invariant_of-self.aligned.2) in
+            rw (way.self-routes-is, way.self-texts-is, way.self-values-is, way.self-trie-is, added.self-routes-is,
+              added.self-texts-is, added.self-values-is, added.self-trie-is)
+              (record { aligned = (
+                grind (lengths, added.push.ensures.value, added.push-in-None.ensures.value, known.invariant_of-self.aligned.0),
+                grind (lengths, added.push.ensures.value, added.push-in-None-2.ensures.value, known.invariant_of-self.aligned.1),
+                rep) })
+      ]
+  ]
+
+-- `remove`: the tree is built again from the routes that are left.
+
+pub router-impl-Router-V-remove-invariant_of-self {𝓁} :
+    ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → router-impl-Router-V-remove-invariant_of-self-goal {𝓁}
+router-impl-Router-V-remove-invariant_of-self generics known = elim known.match-parse.branch [
+    | inl way ↦ rw (way.self-routes-is, way.self-texts-is, way.self-values-is, way.self-trie-is) known.invariant_of-self
+    | inr way ↦ elim way.match-position.branch [
+        | inl kept ↦
+            rw (way.self-routes-is, way.self-texts-is, way.self-values-is, way.self-trie-is, kept.self-routes-is,
+              kept.self-texts-is, kept.self-values-is, kept.self-trie-is) known.invariant_of-self
+        | inr gone ↦
+            let tree : gone.grow-trie.result ≡ grow Empty gone.borrow-remove.new 0 =
+                  grind (gone.grow-trie.ensures.value, gone.as_slice-in-Some.ensures.value) in
+            let rep : Rep gone.grow-trie.result gone.borrow-remove.new = rw tree (rep-grow gone.borrow-remove.new) in
+            rw (way.self-routes-is, way.self-texts-is, way.self-values-is, way.self-trie-is, gone.self-routes-is,
+              gone.self-texts-is, gone.self-values-is, gone.self-trie-is)
+              (record { aligned = (
+                grind (gone.remove.ensures.len, gone.remove-in-Some.ensures.len, known.invariant_of-self.aligned.0),
+                grind (gone.remove.ensures.len, gone.remove-value.ensures.len, known.invariant_of-self.aligned.1),
+                rep) })
+      ]
+  ]
+
+
+-- The parameters: a route that matches has one value for each parameter, and `seek` finds the first with a name.
+
+pub params-impl-Params-r-p-len-returns {𝓁} : params-impl-Params-r-p-len-returns-goal {𝓁}
+params-impl-Params-r-p-len-returns known =
+    let w = width-found_in known.fields_of-self.route.now known.fields_of-self.path.now known.invariant_of-self.fits in
+    grind (w, known.width.ensures.value, known.fields_of-self.is)
+
+pub params-impl-Params-r-p-is_empty-returns {𝓁} : params-impl-Params-r-p-is_empty-returns-goal {𝓁}
+params-impl-Params-r-p-is_empty-returns known =
+    let w = width-found_in known.fields_of-self.route.now known.fields_of-self.path.now known.invariant_of-self.fits in
+    grind (w, known.width.ensures.value, known.fields_of-self.is)
+
+pub params-impl-Params-r-p-find-returns {𝓁} : params-impl-Params-r-p-find-returns-goal {𝓁}
+params-impl-Params-r-p-find-returns known =
+    let e = seek-found_in known.fields_of-self.route.now known.fields_of-self.path.now known.args.key.now
+          known.invariant_of-self.fits in
+    grind (e, known.seek.ensures.value, known.as_bytes.ensures.same, known.as_bytes-2.ensures.same, known.fields_of-self.is)
+
+pub params-impl-Params-r-p-get_bytes-index-requires {𝓁} : params-impl-Params-r-p-get_bytes-index-requires-goal {𝓁}
+params-impl-Params-r-p-get_bytes-index-requires known =
+    let ins = found_in-inside known.fields_of-self.route.now known.fields_of-self.path.now in
+    let hit : lookup (found_in known.fields_of-self.route.now known.fields_of-self.path.now) known.args.key.now
+          ≡ Some known.in-Some.field-0 = grind (known.find.ensures.value, known.in-Some.is, known.fields_of-self.is) in
+    let b = lookup-inside (length known.fields_of-self.path.now) (found_in known.fields_of-self.route.now known.fields_of-self.path.now)
+          known.args.key.now known.in-Some.field-0 ins hit in
+    grind (b.0, b.1, known.as_bytes.ensures.same)
+
+-- `at`: the tree gives the place of the winner's route, whose parameters are found in the path.
+
+pub router-impl-Router-V-at-in_bounds-value {𝓁} :
+    ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → router-impl-Router-V-at-in_bounds-value-goal {𝓁}
+router-impl-Router-V-at-in_bounds-value generics known =
+    let below = found-below known.fields_of-self.trie known.fields_of-self.routes known.as_bytes.result.now
+          known.in-Some.field-0 known.invariant_of-self.aligned.2 (grind (known.search.ensures.value, known.in-Some.is)) in
+    grind (with_elements, below, known.invariant_of-self.aligned.1, known.deref.ensures.value)
+
+pub router-impl-Router-V-at-in_bounds-value-2 {𝓁} :
+    ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → router-impl-Router-V-at-in_bounds-value-2-goal {𝓁}
+router-impl-Router-V-at-in_bounds-value-2 generics known =
+    let below = found-below known.fields_of-self.trie known.fields_of-self.routes known.as_bytes.result.now
+          known.in-Some.field-0 known.invariant_of-self.aligned.2 (grind (known.search.ensures.value, known.in-Some.is)) in
+    grind (with_elements, below, known.deref-in-Some.ensures.value)
+
+pub router-impl-Router-V-at-new-requires {𝓁} :
+    ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → router-impl-Router-V-at-new-requires-goal {𝓁}
+router-impl-Router-V-at-new-requires generics known =
+    let hit = found-route known.fields_of-self.trie known.fields_of-self.routes known.as_bytes.result.now
+          known.in-Some.field-0 known.invariant_of-self.aligned.2 (grind (known.search.ensures.value, known.in-Some.is)) in
+    let route : known.as_slice.result.now ≡ hit.0 =
+          grind (with_elements, hit.1, known.deref-in-Some.ensures.value, known.element-value-2.is, known.as_slice.ensures.value) in
+    grind (route, hit.3, known.as_bytes.ensures.same)
+
+pub router-impl-Router-V-at-returns {𝓁} :
+    ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → router-impl-Router-V-at-returns-goal {𝓁}
+router-impl-Router-V-at-returns generics known = elim known.match-search.branch [
+    | inl way ↦
+        let none = found-none known.fields_of-self.trie known.fields_of-self.routes known.as_bytes.result.now
+              known.invariant_of-self.aligned.2 (grind (known.search.ensures.value, way.in-None.is)) in
+        grind (none, known.as_bytes.ensures.same, known.fields_of-self.is, way.value-is)
+    | inr way ↦
+        let hit = found-route known.fields_of-self.trie known.fields_of-self.routes known.as_bytes.result.now
+              way.in-Some.field-0 known.invariant_of-self.aligned.2 (grind (known.search.ensures.value, way.in-Some.is)) in
+        let route : way.as_slice.result.now ≡ hit.0 =
+              grind (with_elements, hit.1, way.deref-in-Some.ensures.value, way.element-value-2.is, way.as_slice.ensures.value) in
+        let found : found_in way.as_slice.result.now known.args.path.now ≡ hit.2 =
+              grind (route, hit.3, known.as_bytes.ensures.same) in
+        grind (hit.4, found, known.as_bytes.ensures.same, known.fields_of-self.is, way.value-is, way.new.ensures.value,
+          with_elements, way.deref.ensures.value, way.element-value.is)
+  ]
+
+-- `at_mut`: the same, and only the winner's value changes.
+
+pub router-impl-Router-V-at_mut-in_bounds-value {𝓁} :
+    ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → router-impl-Router-V-at_mut-in_bounds-value-goal {𝓁}
+router-impl-Router-V-at_mut-in_bounds-value generics known =
+    let below = found-below known.fields_of-self.trie known.fields_of-self.routes known.as_bytes.result.now
+          known.in-Some.field-0 known.invariant_of-self.aligned.2 (grind (known.search.ensures.value, known.in-Some.is)) in
+    grind (with_elements, below, known.invariant_of-self.aligned.1, known.deref_mut.ensures.before)
+
+pub router-impl-Router-V-at_mut-in_bounds-value-2 {𝓁} :
+    ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → router-impl-Router-V-at_mut-in_bounds-value-2-goal {𝓁}
+router-impl-Router-V-at_mut-in_bounds-value-2 generics known =
+    let below = found-below known.fields_of-self.trie known.fields_of-self.routes known.as_bytes.result.now
+          known.in-Some.field-0 known.invariant_of-self.aligned.2 (grind (known.search.ensures.value, known.in-Some.is)) in
+    grind (with_elements, below, known.deref.ensures.value)
+
+pub router-impl-Router-V-at_mut-new-requires {𝓁} :
+    ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → router-impl-Router-V-at_mut-new-requires-goal {𝓁}
+router-impl-Router-V-at_mut-new-requires generics known =
+    let hit = found-route known.fields_of-self.trie known.fields_of-self.routes known.as_bytes.result.now
+          known.in-Some.field-0 known.invariant_of-self.aligned.2 (grind (known.search.ensures.value, known.in-Some.is)) in
+    let route : known.as_slice.result.now ≡ hit.0 =
+          grind (with_elements, hit.1, known.deref.ensures.value, known.element-value-2.is, known.as_slice.ensures.value) in
+    grind (route, hit.3, known.as_bytes.ensures.same)
+
+pub router-impl-Router-V-at_mut-returns {𝓁} :
+    ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → router-impl-Router-V-at_mut-returns-goal {𝓁}
+router-impl-Router-V-at_mut-returns generics known = elim known.match-search.branch [
+    | inl way ↦
+        let none = found-none known.fields_of-self.trie known.fields_of-self.routes known.as_bytes.result.now
+              known.invariant_of-self.aligned.2 (grind (known.search.ensures.value, way.in-None.is)) in
+        grind (none, known.as_bytes.ensures.same, known.fields_of-self.is, known.end-self, way.value-is, way.self-values-is)
+    | inr way ↦
+        let hit = found-route known.fields_of-self.trie known.fields_of-self.routes known.as_bytes.result.now
+              way.in-Some.field-0 known.invariant_of-self.aligned.2 (grind (known.search.ensures.value, way.in-Some.is)) in
+        let route : way.as_slice.result.now ≡ hit.0 =
+              grind (with_elements, hit.1, way.deref.ensures.value, way.element-value-2.is, way.as_slice.ensures.value) in
+        let found : found_in way.as_slice.result.now known.args.path.now ≡ hit.2 =
+              grind (route, hit.3, known.as_bytes.ensures.same) in
+        let old : way.deref_mut.result.old ≡ known.fields_of-self.values = grind (with_elements, way.deref_mut.ensures.before) in
+        let new : way.borrow-deref_mut.new ≡ way.deref_mut.result.new = grind (with_elements, way.deref_mut.ensures.after) in
+        grind (hit.4, found, old, new, way.end-value, known.as_bytes.ensures.same, known.fields_of-self.is, known.end-self,
+          way.value-is, way.self-values-is, way.new.ensures.value, way.element-value.is)
+  ]

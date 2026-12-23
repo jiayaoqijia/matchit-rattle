@@ -1,0 +1,161 @@
+-- Copyright 2026 The matchit-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Each parameter that a match finds starts and ends inside the path, and `lookup` gives one of them.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, min, not, refl, true, ℕ, ⊤, ◌&&◌,
+    ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use drop, lengths, take
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.matchit.types use parse-Part, Static, Param, CatchAll
+from Rattle.matchit.specs use seg, starts, fits, Found, cons_found, matches, Inside, lookup, same, width, seek, found_in, is_some
+
+pub seg-length : (r : List ℕ) → length (seg r) ≤ length r
+seg-length [] = omega
+seg-length (x ∷ r) = grind (seg-length r)
+
+starts-short : (s r : List ℕ) → starts s r ≡ true → length s ≤ length r
+starts-short [] _ _ = grind
+starts-short (_ ∷ _) [] h = absurd (grind h)
+starts-short (x ∷ s) (y ∷ r) h = grind (starts-short s r (grind h))
+
+-- A value that is found, and the others
+cons-some : (f : Found) (m : Option (List Found)) (fs : List Found) → cons_found f m ≡ Some fs
+    → (rest : List Found) × (m ≡ Some rest) × (fs ≡ f ∷ rest)
+cons-some f None fs h = absurd (grind h)
+cons-some f (Some rest) fs h = (rest, refl, grind h)
+
+inside-wider : (n m : ℕ) (fs : List Found) → n ≤ m → Inside n fs → Inside m fs
+inside-wider n m [] _ _ = tt
+inside-wider n m (f ∷ fs) le h = (h.0, grind (le, h.1), inside-wider n m fs le h.2)
+
+pub matches-inside : (ps : List parse-Part) (at : ℕ) (rest : List ℕ) (fs : List Found) → matches ps at rest ≡ Some fs
+    → Inside (at + length rest) fs
+matches-inside [] at rest fs h = subst (Inside (at + length rest)) {x = []} (grind h) tt
+matches-inside (Static s ∷ ps) at rest fs h = go (starts s rest) refl (matches-inside ps (at + length s) (drop (length s) rest) fs)
+  where
+    go : (b : Bool) → starts s rest ≡ b
+        → (matches ps (at + length s) (drop (length s) rest) ≡ Some fs → Inside (at + length s + length (drop (length s) rest)) fs)
+        → Inside (at + length rest) fs
+    go true e rec =
+      let short = starts-short s rest e in
+      let width : at + length s + length (drop (length s) rest) ≡ at + length rest = grind (lengths, short) in
+      subst (λ n. Inside n fs) width (rec (grind (h, e)))
+    go false e _ = absurd (grind (h, e))
+matches-inside (Param n suffix ∷ ps) at rest fs h =
+    go (fits suffix rest) refl (matches-inside ps (at + length (seg rest)) (drop (length (seg rest)) rest))
+  where
+    go : (b : Bool) → fits suffix rest ≡ b
+        → ((gs : List Found) → matches ps (at + length (seg rest)) (drop (length (seg rest)) rest) ≡ Some gs
+            → Inside (at + length (seg rest) + length (drop (length (seg rest)) rest)) gs)
+        → Inside (at + length rest) fs
+    go true e rec =
+      let split = cons-some (n, at, at + (length (seg rest) - length suffix))
+            (matches ps (at + length (seg rest)) (drop (length (seg rest)) rest)) fs (grind (h, e)) in
+      let short = seg-length rest in
+      let width : at + length (seg rest) + length (drop (length (seg rest)) rest) ≡ at + length rest = grind (lengths, short) in
+      subst (Inside (at + length rest)) (sym split.2)
+        (grind, grind short, subst (λ k. Inside k split.0) width (rec split.0 split.1))
+    go false e _ = absurd (grind (h, e))
+matches-inside (CatchAll n ∷ ps) at rest fs h = go (ltb 0 (length rest)) refl (matches-inside ps (at + length rest) [])
+  where
+    go : (b : Bool) → ltb 0 (length rest) ≡ b
+        → ((gs : List Found) → matches ps (at + length rest) [] ≡ Some gs → Inside (at + length rest + length {A = ℕ} []) gs)
+        → Inside (at + length rest) fs
+    go true e rec =
+      let split = cons-some (n, at, at + length rest) (matches ps (at + length rest) []) fs (grind (h, e)) in
+      subst (Inside (at + length rest)) (sym split.2)
+        (grind, grind, inside-wider (at + length rest + length {A = ℕ} []) (at + length rest) split.0 grind (rec split.0 split.1))
+    go false e _ = absurd (grind (h, e))
+
+pub lookup-inside : (n : ℕ) (fs : List Found) (key : List ℕ) (r : ℕ × ℕ) → Inside n fs → lookup fs key ≡ Some r
+    → (r.0 ≤ r.1) × (r.1 ≤ n)
+lookup-inside n [] key r _ h = absurd (grind h)
+lookup-inside n (f ∷ fs) key r ins h = go (same f.0 key) refl (lookup-inside n fs key r ins.2)
+  where
+    go : (b : Bool) → same f.0 key ≡ b → (lookup fs key ≡ Some r → (r.0 ≤ r.1) × (r.1 ≤ n)) → (r.0 ≤ r.1) × (r.1 ≤ n)
+    go true e _ = let same-r : r ≡ (f.1, f.2) = grind (h, e) in grind (same-r, ins.0, ins.1)
+    go false e rec = rec (grind (h, e))
+
+-- ---- The parameters of a route that matches
+
+pub width-le : (ps : List parse-Part) → width ps ≤ length ps
+width-le [] = omega
+width-le (Static _ ∷ ps) = grind (width-le ps)
+width-le (Param _ _ ∷ ps) = grind (width-le ps)
+width-le (CatchAll _ ∷ ps) = grind (width-le ps)
+
+-- What `matches` finds, one parameter for each parameter and catch-all, and where `seek` looks
+width-seek : (ps : List parse-Part) (at : ℕ) (rest : List ℕ) (fs : List Found) (key : List ℕ)
+    → matches ps at rest ≡ Some fs → (length fs ≡ width ps) × (seek ps at rest key ≡ lookup fs key)
+width-seek [] at rest fs key h = let e : fs ≡ [] = grind h in grind e
+width-seek (Static s ∷ ps) at rest fs key h =
+    go (starts s rest) refl (width-seek ps (at + length s) (drop (length s) rest) fs key)
+  where
+    go : (b : Bool) → starts s rest ≡ b
+        → (matches ps (at + length s) (drop (length s) rest) ≡ Some fs
+            → (length fs ≡ width ps) × (seek ps (at + length s) (drop (length s) rest) key ≡ lookup fs key))
+        → (length fs ≡ width (Static s ∷ ps)) × (seek (Static s ∷ ps) at rest key ≡ lookup fs key)
+    go true e rec =
+      let short = starts-short s rest e in
+      let m : min (length s) (length rest) ≡ length s = grind short in
+      let r = rec (grind (h, e)) in
+      (r.0, ap (λ k. seek ps (at + k) (drop k rest) key) m ∙ r.1)
+    go false e _ = absurd (grind (h, e))
+width-seek (Param n suffix ∷ ps) at rest fs key h =
+    go (fits suffix rest) refl (λ gs. width-seek ps (at + length (seg rest)) (drop (length (seg rest)) rest) gs key)
+  where
+    go : (b : Bool) → fits suffix rest ≡ b
+        → ((gs : List Found) → matches ps (at + length (seg rest)) (drop (length (seg rest)) rest) ≡ Some gs
+            → (length gs ≡ width ps) × (seek ps (at + length (seg rest)) (drop (length (seg rest)) rest) key ≡ lookup gs key))
+        → (length fs ≡ width (Param n suffix ∷ ps)) × (seek (Param n suffix ∷ ps) at rest key ≡ lookup fs key)
+    go true e rec =
+      let split = cons-some (n, at, at + (length (seg rest) - length suffix))
+            (matches ps (at + length (seg rest)) (drop (length (seg rest)) rest)) fs (grind (h, e)) in
+      let r = rec split.0 split.1 in
+      subst (λ gs. (length gs ≡ width (Param n suffix ∷ ps)) × (seek (Param n suffix ∷ ps) at rest key ≡ lookup gs key))
+        (sym split.2) (grind r.0, grind r.1)
+    go false e _ = absurd (grind (h, e))
+width-seek (CatchAll n ∷ ps) at rest fs key h =
+    go (ltb 0 (length rest)) refl (λ gs. width-seek ps (at + length rest) [] gs key)
+  where
+    go : (b : Bool) → ltb 0 (length rest) ≡ b
+        → ((gs : List Found) → matches ps (at + length rest) [] ≡ Some gs
+            → (length gs ≡ width ps) × (seek ps (at + length rest) [] key ≡ lookup gs key))
+        → (length fs ≡ width (CatchAll n ∷ ps)) × (seek (CatchAll n ∷ ps) at rest key ≡ lookup fs key)
+    go true e rec =
+      let split = cons-some (n, at, at + length rest) (matches ps (at + length rest) []) fs (grind (h, e)) in
+      let r = rec split.0 split.1 in
+      let gone : drop (length rest) rest ≡ [] = grind lengths in
+      subst (λ gs. (length gs ≡ width (CatchAll n ∷ ps)) × (seek (CatchAll n ∷ ps) at rest key ≡ lookup gs key))
+        (sym split.2) (grind r.0, grind (r.1, gone))
+    go false e _ = absurd (grind (h, e))
+
+some-of : {A : Type 0} (m : Option A) → is_some m ≡ true → (x : A) × (m ≡ Some x)
+some-of None h = absurd (grind h)
+some-of (Some x) _ = (x, refl)
+
+pub width-found_in : (route : List parse-Part) (path : List ℕ) → is_some (matches route 0 path) ≡ true
+    → length (found_in route path) ≡ width route
+width-found_in route path h =
+    let hit = some-of (matches route 0 path) h in
+    let w = width-seek route 0 path hit.0 [] hit.1 in
+    ap (λ m. length (elim m [ | None ↦ [] | Some found ↦ found ])) hit.1 ∙ w.0
+
+pub seek-found_in : (route : List parse-Part) (path key : List ℕ) → is_some (matches route 0 path) ≡ true
+    → seek route 0 path key ≡ lookup (found_in route path) key
+seek-found_in route path key h =
+    let hit = some-of (matches route 0 path) h in
+    let w = width-seek route 0 path hit.0 key hit.1 in
+    w.1 ∙ ap (λ m. lookup (elim m [ | None ↦ [] | Some found ↦ found ]) key) (sym hit.1)
+
+pub found_in-inside : (route : List parse-Part) (path : List ℕ) → Inside (length path) (found_in route path)
+found_in-inside route path = go (matches route 0 path) refl
+  where
+    go : (m : Option (List Found)) → matches route 0 path ≡ m → Inside (length path) (found_in route path)
+    go None e = subst (λ v. Inside (length path) (elim v [ | None ↦ [] | Some found ↦ found ])) (sym e) tt
+    go (Some fs) e =
+      subst (λ v. Inside (length path) (elim v [ | None ↦ [] | Some found ↦ found ])) (sym e)
+        (subst (λ n. Inside n fs) (grind) (matches-inside route 0 path fs e))

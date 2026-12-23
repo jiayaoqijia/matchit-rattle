@@ -1,0 +1,18 @@
+-- Copyright 2026 The matchit-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, [], ℕ, ◌∷◌
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists
+from Rattle.matchit.specs.Lemmas.Routes use winner-static
+from Rattle.example.crate.needs use is_health-returns-goal
+
+pub ruleset default_tactic = (auto, with_elements, with_lists)
+
+pub is_health-returns {𝓁} : is_health-returns-goal {𝓁}
+is_health-returns known =
+    grind (winner-static [ 47, 104, 101, 97, 108, 116, 104 ] known.args.path.now, known.new-router.ensures,
+      known.insert.ensures, known.at.ensures, known.is_ok.ensures)
